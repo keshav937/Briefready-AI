@@ -56,7 +56,12 @@ export const EditableBriefTab: React.FC<EditableBriefTabProps> = ({
   const [docLoading, setDocLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const [newCriterionReqId, setNewCriterionReqId] = useState(project.state.requirements[0]?.id ?? 'GENERAL');
+  const [newCriterionText, setNewCriterionText] = useState('');
+  const [newCriterionMethod, setNewCriterionMethod] = useState('Manual browser/device walkthrough');
+
   const lastSavedJson = useRef(JSON.stringify(project.state.briefSections));
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const incoming = [...project.state.briefSections].sort((a, b) => a.order - b.order);
@@ -73,7 +78,8 @@ export const EditableBriefTab: React.FC<EditableBriefTabProps> = ({
     const currentStr = JSON.stringify(sections);
     if (currentStr === lastSavedJson.current) return;
     setAutosaveStatus('unsaved');
-    const timer = setTimeout(async () => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(async () => {
       setAutosaveStatus('saving');
       try {
         await onUpdateState({ ...project.state, briefSections: sections });
@@ -83,8 +89,30 @@ export const EditableBriefTab: React.FC<EditableBriefTabProps> = ({
         setAutosaveStatus('unsaved');
       }
     }, 1200);
-    return () => clearTimeout(timer);
+    return () => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    };
   }, [sections, project.state, onUpdateState]);
+
+  const buildLiveProjectSnapshot = (): FullProject => ({
+    ...project,
+    state: {
+      ...project.state,
+      briefSections: sections,
+    },
+  });
+
+  const flushPendingChangesIfNeeded = async (): Promise<FullProject> => {
+    const currentStr = JSON.stringify(sections);
+    if (currentStr !== lastSavedJson.current) {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      setAutosaveStatus('saving');
+      await onUpdateState({ ...project.state, briefSections: sections });
+      lastSavedJson.current = currentStr;
+      setAutosaveStatus('saved');
+    }
+    return buildLiveProjectSnapshot();
+  };
 
   const commitSections = (next: BriefSection[]) => {
     setUndoStack((u) => [...u.slice(-20), sections]);
@@ -109,6 +137,7 @@ export const EditableBriefTab: React.FC<EditableBriefTabProps> = ({
   };
 
   const handleManualSaveSnapshot = async () => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     setAutosaveStatus('saving');
     await onUpdateState(
       { ...project.state, briefSections: sections },
@@ -186,7 +215,10 @@ export const EditableBriefTab: React.FC<EditableBriefTabProps> = ({
 
           <button
             type="button"
-            onClick={() => exportBriefPdf(project)}
+            onClick={async () => {
+              const snap = await flushPendingChangesIfNeeded();
+              exportBriefPdf(snap);
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
@@ -194,7 +226,10 @@ export const EditableBriefTab: React.FC<EditableBriefTabProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => exportBriefDocx(project)}
+            onClick={async () => {
+              const snap = await flushPendingChangesIfNeeded();
+              await exportBriefDocx(snap);
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
@@ -202,14 +237,20 @@ export const EditableBriefTab: React.FC<EditableBriefTabProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => exportBriefMarkdown(project)}
+            onClick={async () => {
+              const snap = await flushPendingChangesIfNeeded();
+              exportBriefMarkdown(snap);
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap"
           >
             MD
           </button>
           <button
             type="button"
-            onClick={() => exportBriefTxt(project)}
+            onClick={async () => {
+              const snap = await flushPendingChangesIfNeeded();
+              exportBriefTxt(snap);
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap"
           >
             TXT
@@ -257,7 +298,7 @@ export const EditableBriefTab: React.FC<EditableBriefTabProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => handleCopy('all-brief', buildBriefPlainText(project))}
+                onClick={() => handleCopy('all-brief', buildBriefPlainText(buildLiveProjectSnapshot()))}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-50 whitespace-nowrap"
               >
                 {copiedId === 'all-brief' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
@@ -469,6 +510,20 @@ export const EditableBriefTab: React.FC<EditableBriefTabProps> = ({
                     <p className="text-sm font-semibold text-slate-900">{d.name}</p>
                     <p className="text-xs text-slate-600">{d.description}</p>
                     <p className="text-xs text-slate-500 italic">Source: &ldquo;{d.sourceReference}&rdquo;</p>
+                    <input
+                      type="text"
+                      defaultValue={d.notes}
+                      onBlur={async (e) => {
+                        const val = e.target.value;
+                        if (val === d.notes) return;
+                        const next = project.state.deliverables.map((item) =>
+                          item.id === d.id ? { ...item, notes: val } : item
+                        );
+                        await onUpdateState({ ...project.state, deliverables: next });
+                      }}
+                      placeholder="Add deliverable handover notes..."
+                      className="w-full mt-1 px-2.5 py-1 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+                    />
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
@@ -558,18 +613,33 @@ export const EditableBriefTab: React.FC<EditableBriefTabProps> = ({
 
                   <textarea
                     rows={2}
-                    value={ac.criterion}
-                    onChange={async (e) => {
+                    defaultValue={ac.criterion}
+                    onBlur={async (e) => {
+                      const val = e.target.value;
+                      if (val === ac.criterion) return;
                       const next = project.state.acceptanceCriteria.map((item) =>
-                        item.id === ac.id ? { ...item, criterion: e.target.value } : item
+                        item.id === ac.id ? { ...item, criterion: val } : item
                       );
                       await onUpdateState({ ...project.state, acceptanceCriteria: next });
                     }}
                     className="w-full p-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg"
                   />
-                  <p className="text-xs text-slate-600">
-                    <strong>Verification method:</strong> {ac.verificationMethod}
-                  </p>
+                  <div className="flex items-center gap-2 text-xs text-slate-600">
+                    <span className="font-semibold shrink-0">Verification method:</span>
+                    <input
+                      type="text"
+                      defaultValue={ac.verificationMethod}
+                      onBlur={async (e) => {
+                        const val = e.target.value;
+                        if (val === ac.verificationMethod) return;
+                        const next = project.state.acceptanceCriteria.map((item) =>
+                          item.id === ac.id ? { ...item, verificationMethod: val } : item
+                        );
+                        await onUpdateState({ ...project.state, acceptanceCriteria: next });
+                      }}
+                      className="flex-1 px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-xs"
+                    />
+                  </div>
                   {ac.unresolvedDetails.length > 0 && (
                     <p className="text-xs text-amber-700">
                       <strong>Unresolved details:</strong> {ac.unresolvedDetails.join('; ')}
@@ -579,6 +649,69 @@ export const EditableBriefTab: React.FC<EditableBriefTabProps> = ({
               ))}
             </div>
           )}
+
+          {/* Add Custom Acceptance Criterion */}
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!newCriterionText.trim()) return;
+              const nextAc = {
+                id: `ACC-${String(project.state.acceptanceCriteria.length + 1).padStart(3, '0')}`,
+                requirementId: newCriterionReqId || 'GENERAL',
+                criterion: newCriterionText.trim(),
+                verificationMethod: newCriterionMethod.trim() || 'Manual review',
+                unresolvedDetails: [],
+                assumptionsNeedingApproval: [],
+                approvedByClient: false,
+                isAiDraft: false,
+              };
+              await onUpdateState(
+                { ...project.state, acceptanceCriteria: [...project.state.acceptanceCriteria, nextAc] },
+                `Added acceptance criterion ${nextAc.id}`
+              );
+              setNewCriterionText('');
+            }}
+            className="pt-4 border-t border-slate-200 space-y-2.5 text-xs"
+          >
+            <p className="font-semibold text-slate-800">Add Acceptance Criterion</p>
+            <div className="grid sm:grid-cols-3 gap-2">
+              <select
+                value={newCriterionReqId}
+                onChange={(e) => setNewCriterionReqId(e.target.value)}
+                className="px-3 py-2 border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="GENERAL">General Project Criterion</option>
+                {project.state.requirements.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.id} — {r.title.slice(0, 35)}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={newCriterionMethod}
+                onChange={(e) => setNewCriterionMethod(e.target.value)}
+                placeholder="Verification method"
+                className="sm:col-span-2 px-3 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={newCriterionText}
+                onChange={(e) => setNewCriterionText(e.target.value)}
+                placeholder="Enter verifiable acceptance criterion..."
+                className="flex-1 px-3 py-2 border border-slate-300 rounded-lg"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-slate-900 text-white font-medium rounded-lg hover:bg-slate-800 whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Criterion
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

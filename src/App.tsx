@@ -16,6 +16,7 @@ import { ProjectWorkspace, type WorkspaceTab } from './components/ProjectWorkspa
 import { RequestInputView } from './components/RequestInputView';
 import { Sidebar, type NavSection } from './components/Sidebar';
 import type {
+  DashboardActivityEntry,
   FullProject,
   ProjectCategory,
   ProjectSummary,
@@ -31,6 +32,7 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [recentActivity, setRecentActivity] = useState<DashboardActivityEntry[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [templates, setTemplates] = useState<ProjectTemplate[]>([]);
   const [activeProject, setActiveProject] = useState<FullProject | null>(null);
@@ -42,6 +44,7 @@ export default function App() {
     try {
       const [projRes, tplRes] = await Promise.all([api.listProjects(), api.listTemplates()]);
       setProjects(projRes.projects);
+      setRecentActivity(projRes.recentActivity ?? []);
       setTemplates(tplRes.templates);
     } finally {
       setProjectsLoading(false);
@@ -81,6 +84,7 @@ export default function App() {
     setUser(null);
     setActiveProject(null);
     setProjects([]);
+    setRecentActivity([]);
   };
 
   const openProject = async (projectId: string, tab: WorkspaceTab = 'source') => {
@@ -180,6 +184,7 @@ export default function App() {
             <DashboardView
               user={user}
               projects={projects}
+              recentActivity={recentActivity}
               loading={projectsLoading}
               onCreateNew={() => {
                 setPrefillRequest(null);

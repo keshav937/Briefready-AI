@@ -452,8 +452,65 @@ describe('BriefReady Core Engines & Security Verification', () => {
         }),
       });
       expect(resetRes.status).toBe(200);
+
+      // Verify recentActivity feed returned on GET /api/projects
+      const loginAgain = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'alice@example.com', password: 'NewPassword456!' }),
+      });
+      const loginData = (await loginAgain.json()) as { token: string };
+      const listRes = await fetch(`${baseUrl}/api/projects`, {
+        headers: { Authorization: `Bearer ${loginData.token}` },
+      });
+      expect(listRes.status).toBe(200);
+      const listJson = (await listRes.json()) as { projects: unknown[]; recentActivity: Array<{ action: string }> };
+      expect(listJson.projects.length).toBe(1);
+      expect(listJson.recentActivity.length).toBeGreaterThanOrEqual(3);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('Test 10: Assumption Firewall blocks AI auto-approval but preserves human Approved/Verified lifecycle updates', () => {
+    const reqText = 'Build a five-page website with Home, About, Services, Portfolio and Contact pages.';
+    const state = createEmptyProjectState(reqText, 'Website development', 'Lifecycle Test');
+    state.requirements.push({
+      id: 'REQ-001',
+      title: 'Five-page website',
+      description: 'Includes Home, About, Services, Portfolio and Contact pages.',
+      domain: 'Pages & Screens',
+      classification: 'CONFIRMED',
+      lifecycleStatus: 'Approved',
+      evidenceStrength: 'Strong',
+      sourceRef: {
+        id: 'SRC-001',
+        quote: 'five-page website with Home, About, Services, Portfolio and Contact pages',
+        sentence: null,
+        startIndex: null,
+        endIndex: null,
+        sourceType: 'original_request',
+        sourceLabel: 'Original Request',
+      },
+      explanation: 'Confirmed',
+      whyItMatters: 'Core',
+      suggestedQuestion: null,
+      relatedIds: [],
+      priority: 'Critical',
+      priorityProposedByAi: false,
+      priorityBasis: 'Confirmed',
+      completenessMissing: [],
+      testabilityNote: null,
+      feasibilityNote: null,
+      atomicitySuggestion: null,
+      isAiSuggestion: false,
+    });
+
+    const aiPass = enforceAssumptionFirewall(reqText, structuredClone(state), [], { isAiPass: true });
+    expect(aiPass.requirements[0]?.lifecycleStatus).toBe('Extracted');
+
+    const humanPass = enforceAssumptionFirewall(reqText, structuredClone(state), [], { isAiPass: false });
+    expect(humanPass.requirements[0]?.lifecycleStatus).toBe('Approved');
+  });
 });
+

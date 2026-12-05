@@ -171,7 +171,79 @@ export const ReadinessAndApprovalTab: React.FC<ReadinessAndApprovalTabProps> = (
         )}
       </div>
 
-      {/* 3. CLIENT APPROVAL SUMMARY & RECORD APPROVAL */}
+      {/* 3. CLIENT APPROVAL SUMMARY */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4 text-xs">
+        <div>
+          <h3 className="font-display text-base font-semibold text-slate-900">Client Approval Summary</h3>
+          <p className="text-slate-500 mt-0.5">
+            Consolidates agreed scope, unresolved items, boundaries, and responsibilities prior to sign-off.
+          </p>
+        </div>
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+            <p className="font-semibold text-slate-900">
+              Agreed Requirements ({state.requirements.filter((r) => r.classification === 'CONFIRMED').length})
+            </p>
+            <ul className="list-disc pl-4 text-slate-600 space-y-0.5">
+              {state.requirements.filter((r) => r.classification === 'CONFIRMED').slice(0, 6).map((r) => (
+                <li key={r.id}>
+                  <span className="font-mono">{r.id}</span> {r.title}
+                </li>
+              ))}
+              {state.requirements.filter((r) => r.classification === 'CONFIRMED').length === 0 && <li>None confirmed yet</li>}
+            </ul>
+          </div>
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+            <p className="font-semibold text-slate-900">
+              Unresolved Decisions ({state.missingDecisions.filter((m) => !m.resolved).length})
+            </p>
+            <ul className="list-disc pl-4 text-slate-600 space-y-0.5">
+              {state.missingDecisions.filter((m) => !m.resolved).slice(0, 6).map((m) => (
+                <li key={m.id}>{m.topic}</li>
+              ))}
+              {state.missingDecisions.filter((m) => !m.resolved).length === 0 && <li>None remaining</li>}
+            </ul>
+          </div>
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+            <p className="font-semibold text-slate-900">Explicit Exclusions</p>
+            <ul className="list-disc pl-4 text-slate-600 space-y-0.5">
+              {state.metadata.exclusions.length > 0
+                ? state.metadata.exclusions.map((ex, i) => <li key={i}>{ex}</li>)
+                : <li>To be confirmed</li>}
+            </ul>
+          </div>
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+            <p className="font-semibold text-slate-900">Client Responsibilities</p>
+            <ul className="list-disc pl-4 text-slate-600 space-y-0.5">
+              {state.metadata.clientResponsibilities.length > 0
+                ? state.metadata.clientResponsibilities.map((c, i) => <li key={i}>{c}</li>)
+                : <li>To be confirmed</li>}
+            </ul>
+          </div>
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+            <p className="font-semibold text-slate-900">Freelancer Responsibilities</p>
+            <ul className="list-disc pl-4 text-slate-600 space-y-0.5">
+              {state.metadata.freelancerResponsibilities.length > 0
+                ? state.metadata.freelancerResponsibilities.map((f, i) => <li key={i}>{f}</li>)
+                : <li>To be confirmed</li>}
+            </ul>
+          </div>
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+            <p className="font-semibold text-slate-900">Scope Changes &amp; Open Questions</p>
+            <p className="text-slate-600">
+              Applied changes: <span className="font-mono font-semibold">{state.scopeChanges.filter((c) => c.status === 'applied').length}</span>
+            </p>
+            <p className="text-slate-600">
+              Outstanding questions: <span className="font-mono font-semibold">{state.questions.filter((q) => !q.answered).length}</span>
+            </p>
+            <p className="text-slate-600">
+              Approved criteria: <span className="font-mono font-semibold">{state.acceptanceCriteria.filter((a) => a.approvedByClient).length}/{state.acceptanceCriteria.length}</span>
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* 4. CLIENT APPROVAL SUMMARY & RECORD APPROVAL */}
       <div className="grid lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex items-center gap-2">

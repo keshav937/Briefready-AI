@@ -41,6 +41,7 @@ export const SourceAndIntelligenceTab: React.FC<SourceAndIntelligenceTabProps> =
   const [activeQuote, setActiveQuote] = useState<string | null>(null);
   const [selectedReqId, setSelectedReqId] = useState<string | null>(null);
   const [explainReqId, setExplainReqId] = useState<string | null>(null);
+  const [explainTopic, setExplainTopic] = useState<'classification' | 'source' | 'question' | 'quality'>('classification');
   const [clarifyNoteDraft, setClarifyNoteDraft] = useState<Record<string, string>>({});
 
   const filteredReqs = useMemo(() => {
@@ -163,6 +164,15 @@ export const SourceAndIntelligenceTab: React.FC<SourceAndIntelligenceTabProps> =
       c.id === ctrId ? { ...c, resolved: true, resolutionDecision: note } : c
     );
     await onUpdateState({ ...state, contradictions: nextCtrs }, `Resolved contradiction ${ctrId}: ${note}`);
+  };
+
+  const handleResolveMissingDecision = async (misId: string) => {
+    const note = clarifyNoteDraft[misId]?.trim();
+    if (!note) return;
+    const nextMissing = state.missingDecisions.map((m) =>
+      m.id === misId ? { ...m, resolved: true, resolutionNote: note } : m
+    );
+    await onUpdateState({ ...state, missingDecisions: nextMissing }, `Resolved missing decision ${misId}: ${note}`);
   };
 
   const categoryChecklist = CATEGORY_CHECKLISTS[state.metadata.category] ?? [];
@@ -410,7 +420,14 @@ export const SourceAndIntelligenceTab: React.FC<SourceAndIntelligenceTabProps> =
                     <div className="mt-3 flex flex-wrap items-center gap-3 text-xs">
                       <button
                         type="button"
-                        onClick={() => setExplainReqId(explainReqId === req.id ? null : req.id)}
+                        onClick={() => {
+                          if (explainReqId === req.id) {
+                            setExplainReqId(null);
+                          } else {
+                            setExplainReqId(req.id);
+                            setExplainTopic('classification');
+                          }
+                        }}
                         className="inline-flex items-center gap-1 text-slate-700 hover:text-blue-600 font-medium"
                       >
                         <HelpCircle className="w-3.5 h-3.5" />
@@ -430,37 +447,92 @@ export const SourceAndIntelligenceTab: React.FC<SourceAndIntelligenceTabProps> =
                     </div>
 
                     {explainReqId === req.id && (
-                      <div className="mt-3 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs text-slate-700">
-                        <p>
-                          <strong className="text-slate-900">Classification Rationale:</strong> {req.explanation}
-                        </p>
-                        <p>
-                          <strong className="text-slate-900">Why It Matters:</strong> {req.whyItMatters}
-                        </p>
-                        <p>
-                          <strong className="text-slate-900">Priority Basis ({req.priority}):</strong> {req.priorityBasis}
-                        </p>
-                        {req.completenessMissing.length > 0 && (
-                          <p>
-                            <strong className="text-slate-900">Completeness Gaps:</strong>{' '}
-                            {req.completenessMissing.join(', ')}
-                          </p>
+                      <div className="mt-3 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs text-slate-700">
+                        <div className="flex flex-wrap gap-1.5">
+                          {(
+                            [
+                              { id: 'classification', label: `Why ${req.classification}?` },
+                              { id: 'source', label: 'Which sentence supports this?' },
+                              { id: 'question', label: 'What question should I ask?' },
+                              { id: 'quality', label: 'Testability, Completeness & Feasibility' },
+                            ] as const
+                          ).map((btn) => (
+                            <button
+                              key={btn.id}
+                              type="button"
+                              onClick={() => setExplainTopic(btn.id)}
+                              className={`px-2.5 py-1 rounded-lg border text-xs font-medium transition-subtle ${
+                                explainTopic === btn.id
+                                  ? 'bg-slate-900 text-white border-slate-900'
+                                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                              }`}
+                            >
+                              {btn.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {explainTopic === 'classification' && (
+                          <div className="space-y-1.5">
+                            <p>
+                              <strong className="text-slate-900">Classification Rationale:</strong> {req.explanation}
+                            </p>
+                            <p>
+                              <strong className="text-slate-900">Why It Matters:</strong> {req.whyItMatters}
+                            </p>
+                            <p>
+                              <strong className="text-slate-900">Priority Basis ({req.priority}):</strong> {req.priorityBasis}
+                            </p>
+                          </div>
                         )}
-                        {req.testabilityNote && (
-                          <p>
-                            <strong className="text-slate-900">Testability Check:</strong> {req.testabilityNote}
-                          </p>
+
+                        {explainTopic === 'source' && (
+                          <div className="space-y-1.5">
+                            <p>
+                              <strong className="text-slate-900">Source Type:</strong> {req.sourceRef.sourceLabel} (Evidence:{' '}
+                              {req.evidenceStrength})
+                            </p>
+                            <p>
+                              <strong className="text-slate-900">Supporting Quote:</strong>{' '}
+                              {req.sourceRef.quote
+                                ? `"${req.sourceRef.quote}"`
+                                : 'No verbatim quote exists in the source text — flagged so unstated assumptions are never treated as confirmed facts.'}
+                            </p>
+                          </div>
                         )}
-                        {req.feasibilityNote && (
-                          <p>
-                            <strong className="text-slate-900">Feasibility Note (Requires Verification):</strong>{' '}
-                            {req.feasibilityNote}
-                          </p>
+
+                        {explainTopic === 'question' && (
+                          <div className="space-y-1.5">
+                            <p>
+                              <strong className="text-slate-900">Recommended Client Question:</strong>{' '}
+                              {req.suggestedQuestion ||
+                                'No follow-up question required unless scope details change.'}
+                            </p>
+                          </div>
                         )}
-                        {req.suggestedQuestion && (
-                          <p>
-                            <strong className="text-slate-900">Suggested Question:</strong> {req.suggestedQuestion}
-                          </p>
+
+                        {explainTopic === 'quality' && (
+                          <div className="space-y-1.5">
+                            <p>
+                              <strong className="text-slate-900">Completeness Check:</strong>{' '}
+                              {req.completenessMissing.length > 0
+                                ? req.completenessMissing.join(', ')
+                                : 'Core details present.'}
+                            </p>
+                            <p>
+                              <strong className="text-slate-900">Testability Check:</strong>{' '}
+                              {req.testabilityNote || 'Measurable as stated.'}
+                            </p>
+                            <p>
+                              <strong className="text-slate-900">Feasibility Note (Requires Verification):</strong>{' '}
+                              {req.feasibilityNote || 'No external technical blockers flagged.'}
+                            </p>
+                            {req.atomicitySuggestion && (
+                              <p>
+                                <strong className="text-slate-900">Atomicity Note:</strong> {req.atomicitySuggestion}
+                              </p>
+                            )}
+                          </div>
                         )}
                       </div>
                     )}
@@ -570,7 +642,7 @@ export const SourceAndIntelligenceTab: React.FC<SourceAndIntelligenceTabProps> =
                 </div>
               ) : (
                 state.missingDecisions.map((m) => (
-                  <div key={m.id} className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
+                  <div key={m.id} className="bg-white border border-slate-200 rounded-xl p-5 space-y-2.5">
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-2 text-slate-500">
                         <span className="font-mono font-semibold text-slate-800">{m.id}</span>
@@ -579,13 +651,38 @@ export const SourceAndIntelligenceTab: React.FC<SourceAndIntelligenceTabProps> =
                         <span aria-hidden="true">·</span>
                         <span>{m.isPredictedGap ? 'Predicted Gap (AI Advisory)' : 'Missing Decision'}</span>
                       </div>
-                      <span className="font-medium text-red-700">{m.priority}</span>
+                      <span className={`font-medium ${m.resolved ? 'text-emerald-700' : 'text-red-700'}`}>
+                        {m.resolved ? 'Resolved' : m.priority}
+                      </span>
                     </div>
                     <h3 className="text-sm font-semibold text-slate-900">{m.topic}</h3>
                     <p className="text-xs text-slate-600">{m.description}</p>
                     <p className="text-xs text-slate-700">
                       <strong>Suggested question:</strong> {m.suggestedQuestion}
                     </p>
+                    {!m.resolved ? (
+                      <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                        <input
+                          type="text"
+                          value={clarifyNoteDraft[m.id] ?? ''}
+                          onChange={(e) => setClarifyNoteDraft((prev) => ({ ...prev, [m.id]: e.target.value }))}
+                          placeholder="Record confirmed decision to resolve..."
+                          className="flex-1 px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleResolveMissingDecision(m.id)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 whitespace-nowrap"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          Resolve
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-xs font-medium text-emerald-700">
+                        Decision Recorded: {m.resolutionNote}
+                      </p>
+                    )}
                   </div>
                 ))
               )}
@@ -747,39 +844,92 @@ export const SourceAndIntelligenceTab: React.FC<SourceAndIntelligenceTabProps> =
               {state.dependencies.length === 0 ? (
                 <p className="text-xs text-slate-500">No inter-requirement dependencies flagged yet.</p>
               ) : (
-                <div className="space-y-3">
-                  {state.dependencies.map((dep) => (
-                    <div
-                      key={dep.id}
-                      className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                <div className="space-y-4">
+                  {/* Lightweight SVG Dependency Flow Diagram */}
+                  <div className="overflow-x-auto bg-slate-50 border border-slate-200 rounded-xl p-3">
+                    <svg
+                      width="680"
+                      height={Math.max(90, state.dependencies.length * 56 + 20)}
+                      viewBox={`0 0 680 ${Math.max(90, state.dependencies.length * 56 + 20)}`}
+                      className="w-full h-auto"
                     >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg font-medium text-slate-900">
-                          {dep.fromLabel}
-                        </span>
-                        <span className="text-slate-400 font-mono">→ depends on →</span>
-                        <span className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg font-medium text-blue-700">
-                          {dep.toLabel}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const next = state.dependencies.map((d) =>
-                            d.id === dep.id ? { ...d, resolved: !d.resolved } : d
-                          );
-                          await onUpdateState({ ...state, dependencies: next });
-                        }}
-                        className={`px-2.5 py-1 rounded-lg font-medium whitespace-nowrap ${
-                          dep.resolved
-                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            : 'bg-white text-slate-700 border border-slate-300'
-                        }`}
+                      <defs>
+                        <marker id="dep-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                          <polygon points="0 0, 8 3, 0 6" fill="#2563EB" />
+                        </marker>
+                      </defs>
+                      {state.dependencies.map((dep, idx) => {
+                        const y = 32 + idx * 54;
+                        return (
+                          <g key={dep.id}>
+                            <rect x="12" y={y - 16} width="230" height="32" rx="8" fill="#FFFFFF" stroke="#CBD5E1" />
+                            <text x="24" y={y + 4} fontSize="11" fontWeight="600" fill="#0F172A">
+                              {dep.fromLabel.slice(0, 30)}
+                            </text>
+                            <line
+                              x1="242"
+                              y1={y}
+                              x2="426"
+                              y2={y}
+                              stroke={dep.resolved ? '#059669' : '#2563EB'}
+                              strokeWidth="1.5"
+                              markerEnd="url(#dep-arrow)"
+                            />
+                            <text x="334" y={y - 6} fontSize="10" textAnchor="middle" fill="#64748B">
+                              {dep.relationship.slice(0, 24)}
+                            </text>
+                            <rect
+                              x="434"
+                              y={y - 16}
+                              width="230"
+                              height="32"
+                              rx="8"
+                              fill={dep.resolved ? '#ECFDF5' : '#EFF6FF'}
+                              stroke={dep.resolved ? '#10B981' : '#93C5FD'}
+                            />
+                            <text x="446" y={y + 4} fontSize="11" fontWeight="600" fill="#1E3A8A">
+                              {dep.toLabel.slice(0, 30)}
+                            </text>
+                          </g>
+                        );
+                      })}
+                    </svg>
+                  </div>
+
+                  <div className="space-y-3">
+                    {state.dependencies.map((dep) => (
+                      <div
+                        key={dep.id}
+                        className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
                       >
-                        {dep.resolved ? 'Resolved' : 'Mark Resolved'}
-                      </button>
-                    </div>
-                  ))}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg font-medium text-slate-900">
+                            {dep.fromLabel}
+                          </span>
+                          <span className="text-slate-400 font-mono">→ {dep.relationship || 'depends on'} →</span>
+                          <span className="px-2.5 py-1 bg-white border border-slate-200 rounded-lg font-medium text-blue-700">
+                            {dep.toLabel}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const next = state.dependencies.map((d) =>
+                              d.id === dep.id ? { ...d, resolved: !d.resolved } : d
+                            );
+                            await onUpdateState({ ...state, dependencies: next });
+                          }}
+                          className={`px-2.5 py-1 rounded-lg font-medium whitespace-nowrap ${
+                            dep.resolved
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-white text-slate-700 border border-slate-300'
+                          }`}
+                        >
+                          {dep.resolved ? 'Resolved' : 'Mark Resolved'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

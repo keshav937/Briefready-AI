@@ -586,7 +586,7 @@ export const ScopeGuardTab: React.FC<ScopeGuardTabProps> = ({
               No Scope Freeze Snapshot has been locked yet. Freeze a baseline in the <strong>Readiness &amp; Approval</strong> tab once initial scope is agreed.
             </p>
           ) : (
-            <div className="grid sm:grid-cols-2 gap-4">
+            <div className="grid sm:grid-cols-3 gap-4">
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl">
                 <p className="font-semibold text-slate-900 mb-1">Added Requirements ({driftData.addedRequirements.length})</p>
                 <ul className="list-disc pl-4 text-slate-600 space-y-1">
@@ -601,6 +601,14 @@ export const ScopeGuardTab: React.FC<ScopeGuardTabProps> = ({
                   {[...driftData.modifiedRequirements, ...driftData.removedRequirements].length > 0
                     ? [...driftData.modifiedRequirements, ...driftData.removedRequirements].map((x, i) => <li key={i}>{x}</li>)
                     : <li>No drift detected</li>}
+                </ul>
+              </div>
+              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl">
+                <p className="font-semibold text-slate-900 mb-1">Deliverable Changes ({driftData.deliverableChanges.length})</p>
+                <ul className="list-disc pl-4 text-slate-600 space-y-1">
+                  {driftData.deliverableChanges.length > 0
+                    ? driftData.deliverableChanges.map((x, i) => <li key={i}>{x}</li>)
+                    : <li>No deliverable drift</li>}
                 </ul>
               </div>
             </div>

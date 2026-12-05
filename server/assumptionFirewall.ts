@@ -304,8 +304,10 @@ export function scanDeterministicDuplicates(
 export function enforceAssumptionFirewall(
   originalRequest: string,
   state: ProjectState,
-  approvedClientResponses: string[] = []
+  approvedClientResponses: string[] = [],
+  options: { isAiPass?: boolean } = {}
 ): ProjectState {
+  const { isAiPass = true } = options;
   const logs: FirewallLogEntry[] = [...(state.firewallLogs ?? [])];
   let logSeq = logs.length + 1;
 
@@ -324,8 +326,12 @@ export function enforceAssumptionFirewall(
   const sanitizedRequirements: RequirementItem[] = state.requirements.map((req) => {
     const next = { ...req, sourceRef: { ...req.sourceRef } };
 
-    // Never allow AI to mark anything Approved/Verified automatically
-    if (next.lifecycleStatus === 'Approved' || next.lifecycleStatus === 'Verified') {
+    // Never allow AI to mark anything Approved/Verified automatically.
+    // During human edits (isAiPass === false), allow Approved/Verified/Implemented only for CONFIRMED requirements.
+    if (
+      (next.lifecycleStatus === 'Approved' || next.lifecycleStatus === 'Verified') &&
+      (isAiPass || next.classification !== 'CONFIRMED')
+    ) {
       next.lifecycleStatus = next.classification === 'CONFIRMED' ? 'Extracted' : 'Needs clarification';
       addLog('No Auto-Approval', next.id, 'Reset lifecycleStatus from Approved/Verified to Extracted/Needs clarification.');
     }

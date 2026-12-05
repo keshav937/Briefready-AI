@@ -468,6 +468,10 @@ export interface ProjectActivityEntry {
   created_at: string;
 }
 
+export interface DashboardActivityEntry extends ProjectActivityEntry {
+  project_title: string;
+}
+
 export interface ProjectSummary {
   id: string;
   user_id: string;

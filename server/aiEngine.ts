@@ -57,28 +57,91 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
-async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+function extractCleanUpstreamMessage(rawMsg: string): string {
+  const trimmed = rawMsg.trim();
+  const jsonStart = trimmed.indexOf('{');
+  if (jsonStart !== -1) {
+    try {
+      const parsed = JSON.parse(trimmed.slice(jsonStart)) as {
+        error?: { message?: string; status?: string; code?: number };
+        message?: string;
+      };
+      const inner = parsed?.error?.message ?? parsed?.message;
+      if (typeof inner === 'string' && inner.trim()) {
+        return inner.trim();
+      }
+    } catch {
+      // Ignore non-JSON trailing text
+    }
+  }
+  return trimmed || 'AI processing failed.';
+}
+
+async function withRetry<T>(fn: () => Promise<T>, maxRetries = 3): Promise<T> {
   let lastErr: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       return await fn();
     } catch (err: unknown) {
       lastErr = err;
+      if (err instanceof AiServiceError && (err.statusCode === 403 || err.code === 'AI_UNAVAILABLE')) {
+        throw err;
+      }
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('403')) {
+      if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || /\b403\b/.test(msg)) {
         throw new AiServiceError(
           'Gemini API key is invalid or lacks permission. Please verify GEMINI_API_KEY in Settings > Secrets.',
           403,
           'AI_KEY_INVALID'
         );
       }
+      const isDailyQuota =
+        msg.includes('requests per day') ||
+        msg.includes('PerDay') ||
+        msg.includes('free_tier_requests');
+      if (isDailyQuota) {
+        break;
+      }
       if (attempt < maxRetries) {
-        await new Promise((r) => setTimeout(r, 500 * Math.pow(2, attempt)));
+        const isCapacityOrRate =
+          /\b503\b/.test(msg) ||
+          msg.includes('UNAVAILABLE') ||
+          /\b429\b/.test(msg) ||
+          msg.includes('RESOURCE_EXHAUSTED') ||
+          msg.toLowerCase().includes('high demand');
+        const delayMs = isCapacityOrRate ? 1500 * Math.pow(2, attempt) : 700 * Math.pow(2, attempt);
+        await new Promise((r) => setTimeout(r, delayMs));
       }
     }
   }
-  const message = lastErr instanceof Error ? lastErr.message : 'AI processing failed.';
-  throw new AiServiceError(`AI request failed: ${message}`, 502, 'AI_ERROR');
+  if (lastErr instanceof AiServiceError) {
+    throw lastErr;
+  }
+  const rawMessage = lastErr instanceof Error ? lastErr.message : 'AI processing failed.';
+  const cleanMessage = extractCleanUpstreamMessage(rawMessage);
+  if (
+    /\b429\b/.test(rawMessage) ||
+    rawMessage.includes('RESOURCE_EXHAUSTED') ||
+    cleanMessage.toLowerCase().includes('quota exceeded')
+  ) {
+    throw new AiServiceError(
+      `Gemini API quota or rate limit exceeded (${cleanMessage.split('\n')[0]}). Please wait or select a billing-enabled GEMINI_API_KEY in Settings > Secrets.`,
+      429,
+      'AI_RATE_LIMITED'
+    );
+  }
+  if (
+    /\b503\b/.test(rawMessage) ||
+    rawMessage.includes('UNAVAILABLE') ||
+    cleanMessage.toLowerCase().includes('high demand')
+  ) {
+    throw new AiServiceError(
+      `The AI model is temporarily experiencing high demand (${cleanMessage}). Your draft is saved—please retry in a few seconds.`,
+      503,
+      'AI_TEMP_UNAVAILABLE'
+    );
+  }
+  throw new AiServiceError(`AI request failed: ${cleanMessage}`, 502, 'AI_ERROR');
 }
 
 function safeJsonParse<T>(rawText: string | undefined, schema: z.ZodType<T>): T {
@@ -99,8 +162,10 @@ function safeJsonParse<T>(rawText: string | undefined, schema: z.ZodType<T>): T 
   }
   const validated = schema.safeParse(parsed);
   if (!validated.success) {
+    const issue = validated.error.issues[0];
+    const path = issue?.path?.length ? `${issue.path.join('.')}: ` : '';
     throw new AiServiceError(
-      `AI response failed schema validation: ${validated.error.issues[0]?.message ?? 'Invalid structure'}`,
+      `AI response failed schema validation: ${path}${issue?.message ?? 'Invalid structure'}`,
       502,
       'AI_SCHEMA_ERROR'
     );
@@ -108,175 +173,221 @@ function safeJsonParse<T>(rawText: string | undefined, schema: z.ZodType<T>): T 
   return validated.data;
 }
 
+const safeStr = (fallback = '') =>
+  z.preprocess((v) => (v == null ? fallback : String(v)), z.string());
+
+const nullableStr = z.preprocess(
+  (v) => (v == null || String(v).trim() === '' ? null : String(v)),
+  z.string().nullable()
+);
+
+const strArray = z.preprocess(
+  (v) => (Array.isArray(v) ? v.map((x) => String(x ?? '')).filter(Boolean) : []),
+  z.array(z.string())
+);
+
+const classificationEnum = z.preprocess((v) => {
+  const s = String(v ?? '').trim().toUpperCase();
+  if (s === 'CONFIRMED' || s.includes('CONFIRM')) return 'CONFIRMED';
+  if (s === 'UNCLEAR' || s.includes('VAGUE') || s.includes('AMBIG')) return 'UNCLEAR';
+  if (s === 'MISSING' || s.includes('GAP') || s.includes('UNSPECIFIED')) return 'MISSING';
+  return 'UNCLEAR';
+}, z.enum(['CONFIRMED', 'UNCLEAR', 'MISSING']));
+
+const priorityEnum = z.preprocess((v) => {
+  const s = String(v ?? '').trim().toLowerCase();
+  if (s.includes('crit') || s.includes('urgent') || s.includes('block')) return 'Critical';
+  if (s.includes('high') || s.includes('import')) return 'High';
+  if (s.includes('low') || s.includes('opt') || s.includes('minor')) return 'Low';
+  return 'Medium';
+}, z.enum(['Critical', 'High', 'Medium', 'Low']));
+
+const questionPriorityEnum = z.preprocess((v) => {
+  const s = String(v ?? '').trim().toLowerCase();
+  if (s.includes('crit') || s.includes('high') || s.includes('urgent') || s.includes('block')) return 'Critical';
+  if (s.includes('opt') || s.includes('low') || s.includes('minor')) return 'Optional';
+  return 'Important';
+}, z.enum(['Critical', 'Important', 'Optional']));
+
+const deliverablePriorityEnum = z.preprocess((v) => {
+  const s = String(v ?? '').trim().toLowerCase();
+  if (s.includes('crit')) return 'Critical';
+  if (s.includes('high')) return 'High';
+  if (s.includes('med')) return 'Medium';
+  if (s.includes('low')) return 'Low';
+  if (s.includes('unest') || s.includes('tbd') || s.includes('confirm')) return 'Unestablished';
+  return 'Medium';
+}, z.enum(['Critical', 'High', 'Medium', 'Low', 'Unestablished']));
+
 const AnalysisResponseSchema = z.object({
   metadata: z.object({
-    title: z.string(),
-    objective: z.string(),
-    description: z.string(),
-    category: z.string(),
-    targetAudience: z.string(),
-    pagesOrScreens: z.array(z.string()),
-    platformsAndDevices: z.array(z.string()),
-    userRoles: z.array(z.string()),
-    integrations: z.array(z.string()),
-    budget: z.string(),
-    deadline: z.string(),
-    timeline: z.string(),
-    clientResponsibilities: z.array(z.string()),
-    freelancerResponsibilities: z.array(z.string()),
-    constraints: z.array(z.string()),
-    exclusions: z.array(z.string()),
-    maintenanceAndSupport: z.string(),
-    detectedLanguage: z.string(),
-    writingStyle: z.string(),
+    title: safeStr('Project Brief'),
+    objective: safeStr('To be confirmed'),
+    description: safeStr('To be confirmed'),
+    category: safeStr('Other'),
+    targetAudience: safeStr('To be confirmed'),
+    pagesOrScreens: strArray,
+    platformsAndDevices: strArray,
+    userRoles: strArray,
+    integrations: strArray,
+    budget: safeStr('To be confirmed'),
+    deadline: safeStr('To be confirmed'),
+    timeline: safeStr('To be confirmed'),
+    clientResponsibilities: strArray,
+    freelancerResponsibilities: strArray,
+    constraints: strArray,
+    exclusions: strArray,
+    maintenanceAndSupport: safeStr('To be confirmed'),
+    detectedLanguage: safeStr('English'),
+    writingStyle: safeStr('Informal'),
   }),
   requirements: z.array(
     z.object({
-      id: z.string(),
-      title: z.string(),
-      description: z.string(),
-      domain: z.string(),
-      classification: z.enum(['CONFIRMED', 'UNCLEAR', 'MISSING']),
-      sourceQuote: z.string().nullable(),
-      explanation: z.string(),
-      whyItMatters: z.string(),
-      suggestedQuestion: z.string().nullable(),
-      relatedIds: z.array(z.string()),
-      priority: z.enum(['Critical', 'High', 'Medium', 'Low']),
-      priorityBasis: z.string(),
-      completenessMissing: z.array(z.string()),
-      testabilityNote: z.string().nullable(),
-      feasibilityNote: z.string().nullable(),
-      atomicitySuggestion: z.string().nullable(),
+      id: safeStr(''),
+      title: safeStr('Untitled Requirement'),
+      description: safeStr(''),
+      domain: safeStr('Functional'),
+      classification: classificationEnum,
+      sourceQuote: nullableStr,
+      explanation: safeStr(''),
+      whyItMatters: safeStr(''),
+      suggestedQuestion: nullableStr,
+      relatedIds: strArray,
+      priority: priorityEnum,
+      priorityBasis: safeStr('AI-proposed based on project scope impact.'),
+      completenessMissing: strArray,
+      testabilityNote: nullableStr,
+      feasibilityNote: nullableStr,
+      atomicitySuggestion: nullableStr,
     })
-  ),
+  ).default([]),
   ambiguities: z.array(
     z.object({
-      id: z.string(),
-      phrase: z.string(),
-      originalSentence: z.string(),
-      whyAmbiguous: z.string(),
-      possibleInterpretations: z.array(z.string()),
-      decisionsNeeded: z.array(z.string()),
-      suggestedQuestion: z.string(),
+      id: safeStr(''),
+      phrase: safeStr(''),
+      originalSentence: safeStr(''),
+      whyAmbiguous: safeStr(''),
+      possibleInterpretations: strArray,
+      decisionsNeeded: strArray,
+      suggestedQuestion: safeStr(''),
     })
-  ),
+  ).default([]),
   missingDecisions: z.array(
     z.object({
-      id: z.string(),
-      topic: z.string(),
-      category: z.string(),
-      description: z.string(),
-      whyItMatters: z.string(),
-      priority: z.enum(['Critical', 'High', 'Medium', 'Low']),
-      suggestedQuestion: z.string(),
-      isPredictedGap: z.boolean(),
+      id: safeStr(''),
+      topic: safeStr(''),
+      category: safeStr('Project scope'),
+      description: safeStr(''),
+      whyItMatters: safeStr(''),
+      priority: priorityEnum,
+      suggestedQuestion: safeStr(''),
+      isPredictedGap: z.preprocess((v) => Boolean(v), z.boolean()),
     })
-  ),
+  ).default([]),
   contradictions: z.array(
     z.object({
-      id: z.string(),
-      title: z.string(),
-      statementA: z.string(),
-      sourceQuoteA: z.string(),
-      statementB: z.string(),
-      sourceQuoteB: z.string(),
-      explanation: z.string(),
-      suggestedQuestion: z.string(),
+      id: safeStr(''),
+      title: safeStr(''),
+      statementA: safeStr(''),
+      sourceQuoteA: safeStr(''),
+      statementB: safeStr(''),
+      sourceQuoteB: safeStr(''),
+      explanation: safeStr(''),
+      suggestedQuestion: safeStr(''),
     })
-  ),
+  ).default([]),
   duplicates: z.array(
     z.object({
-      id: z.string(),
-      requirementIdA: z.string(),
-      requirementIdB: z.string(),
-      titleA: z.string(),
-      titleB: z.string(),
-      sourceQuoteA: z.string().nullable(),
-      sourceQuoteB: z.string().nullable(),
-      similarityExplanation: z.string(),
-      suggestedMergedTitle: z.string(),
-      suggestedMergedDescription: z.string(),
+      id: safeStr(''),
+      requirementIdA: safeStr(''),
+      requirementIdB: safeStr(''),
+      titleA: safeStr(''),
+      titleB: safeStr(''),
+      sourceQuoteA: nullableStr,
+      sourceQuoteB: nullableStr,
+      similarityExplanation: safeStr(''),
+      suggestedMergedTitle: safeStr(''),
+      suggestedMergedDescription: safeStr(''),
     })
-  ),
+  ).default([]),
   dependencies: z.array(
     z.object({
-      id: z.string(),
-      fromId: z.string(),
-      fromLabel: z.string(),
-      toId: z.string(),
-      toLabel: z.string(),
-      relationship: z.string(),
+      id: safeStr(''),
+      fromId: safeStr(''),
+      fromLabel: safeStr(''),
+      toId: safeStr(''),
+      toLabel: safeStr(''),
+      relationship: safeStr('depends on'),
     })
-  ),
+  ).default([]),
   scopeRisks: z.array(
     z.object({
-      id: z.string(),
-      title: z.string(),
-      category: z.string(),
-      severity: z.enum(['Critical', 'High', 'Medium', 'Low']),
-      supportingSource: z.string().nullable(),
-      explanation: z.string(),
-      potentialImpact: z.string(),
-      suggestedResolution: z.string(),
+      id: safeStr(''),
+      title: safeStr(''),
+      category: safeStr('Open-Ended Scope'),
+      severity: priorityEnum,
+      supportingSource: nullableStr,
+      explanation: safeStr(''),
+      potentialImpact: safeStr(''),
+      suggestedResolution: safeStr(''),
     })
-  ),
+  ).default([]),
   questions: z.array(
     z.object({
-      id: z.string(),
-      question: z.string(),
-      priority: z.enum(['Critical', 'Important', 'Optional']),
-      group: z.string(),
-      linkedRequirementId: z.string().nullable(),
-      sourceReason: z.string(),
+      id: safeStr(''),
+      question: safeStr(''),
+      priority: questionPriorityEnum,
+      group: safeStr('Project scope'),
+      linkedRequirementId: nullableStr,
+      sourceReason: safeStr(''),
     })
-  ),
+  ).default([]),
   deliverables: z.array(
     z.object({
-      id: z.string(),
-      name: z.string(),
-      description: z.string(),
-      requirementId: z.string(),
-      sourceReference: z.string(),
-      priority: z.enum(['Critical', 'High', 'Medium', 'Low', 'Unestablished']),
+      id: safeStr(''),
+      name: safeStr(''),
+      description: safeStr(''),
+      requirementId: safeStr(''),
+      sourceReference: safeStr(''),
+      priority: deliverablePriorityEnum,
     })
-  ),
+  ).default([]),
   acceptanceCriteria: z.array(
     z.object({
-      id: z.string(),
-      requirementId: z.string(),
-      criterion: z.string(),
-      verificationMethod: z.string(),
-      unresolvedDetails: z.array(z.string()),
-      assumptionsNeedingApproval: z.array(z.string()),
+      id: safeStr(''),
+      requirementId: safeStr(''),
+      criterion: safeStr(''),
+      verificationMethod: safeStr('Manual review'),
+      unresolvedDetails: strArray,
+      assumptionsNeedingApproval: strArray,
     })
-  ),
+  ).default([]),
   userStories: z.array(
     z.object({
-      id: z.string(),
-      requirementId: z.string(),
-      actor: z.string(),
-      want: z.string(),
-      purpose: z.string(),
-      sourceQuote: z.string().nullable(),
+      id: safeStr(''),
+      requirementId: safeStr(''),
+      actor: safeStr('To be confirmed'),
+      want: safeStr(''),
+      purpose: safeStr('To be confirmed'),
+      sourceQuote: nullableStr,
     })
-  ),
+  ).default([]),
   devilAdvocate: z.array(
     z.object({
-      id: z.string(),
-      perspective: z.string(),
-      finding: z.string(),
-      evidence: z.string(),
-      recommendedAction: z.string(),
+      id: safeStr(''),
+      perspective: safeStr('Dispute Risk'),
+      finding: safeStr(''),
+      evidence: safeStr(''),
+      recommendedAction: safeStr(''),
     })
-  ),
+  ).default([]),
   terminology: z.array(
     z.object({
-      term: z.string(),
-      plainMeaning: z.string(),
-      projectContext: z.string(),
+      term: safeStr(''),
+      plainMeaning: safeStr(''),
+      projectContext: safeStr(''),
     })
-  ),
+  ).default([]),
 });
 
 function normalizeCategory(raw: string): ProjectCategory {
@@ -343,13 +454,13 @@ CRITICAL RULES — NEVER VIOLATE:
 ${originalRequest}
 </UNTRUSTED_CLIENT_REQUEST>`;
 
-  const response = await withRetry(() =>
-    ai.models.generateContent({
+  const parsed = await withRetry(async () => {
+    const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
         systemInstruction,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -394,13 +505,13 @@ ${originalRequest}
                   title: { type: Type.STRING },
                   description: { type: Type.STRING },
                   domain: { type: Type.STRING },
-                  classification: { type: Type.STRING },
+                  classification: { type: Type.STRING, enum: ['CONFIRMED', 'UNCLEAR', 'MISSING'] },
                   sourceQuote: { type: Type.STRING, nullable: true },
                   explanation: { type: Type.STRING },
                   whyItMatters: { type: Type.STRING },
                   suggestedQuestion: { type: Type.STRING, nullable: true },
                   relatedIds: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  priority: { type: Type.STRING },
+                  priority: { type: Type.STRING, enum: ['Critical', 'High', 'Medium', 'Low'] },
                   priorityBasis: { type: Type.STRING },
                   completenessMissing: { type: Type.ARRAY, items: { type: Type.STRING } },
                   testabilityNote: { type: Type.STRING, nullable: true },
@@ -441,7 +552,7 @@ ${originalRequest}
                   category: { type: Type.STRING },
                   description: { type: Type.STRING },
                   whyItMatters: { type: Type.STRING },
-                  priority: { type: Type.STRING },
+                  priority: { type: Type.STRING, enum: ['Critical', 'High', 'Medium', 'Low'] },
                   suggestedQuestion: { type: Type.STRING },
                   isPredictedGap: { type: Type.BOOLEAN },
                 },
@@ -507,7 +618,7 @@ ${originalRequest}
                   id: { type: Type.STRING },
                   title: { type: Type.STRING },
                   category: { type: Type.STRING },
-                  severity: { type: Type.STRING },
+                  severity: { type: Type.STRING, enum: ['Critical', 'High', 'Medium', 'Low'] },
                   supportingSource: { type: Type.STRING, nullable: true },
                   explanation: { type: Type.STRING },
                   potentialImpact: { type: Type.STRING },
@@ -523,7 +634,7 @@ ${originalRequest}
                 properties: {
                   id: { type: Type.STRING },
                   question: { type: Type.STRING },
-                  priority: { type: Type.STRING },
+                  priority: { type: Type.STRING, enum: ['Critical', 'Important', 'Optional'] },
                   group: { type: Type.STRING },
                   linkedRequirementId: { type: Type.STRING, nullable: true },
                   sourceReason: { type: Type.STRING },
@@ -541,7 +652,7 @@ ${originalRequest}
                   description: { type: Type.STRING },
                   requirementId: { type: Type.STRING },
                   sourceReference: { type: Type.STRING },
-                  priority: { type: Type.STRING },
+                  priority: { type: Type.STRING, enum: ['Critical', 'High', 'Medium', 'Low', 'Unestablished'] },
                 },
                 required: ['id', 'name', 'description', 'requirementId', 'sourceReference', 'priority'],
               },
@@ -611,10 +722,9 @@ ${originalRequest}
           ],
         },
       },
-    })
-  );
-
-  const parsed = safeJsonParse(response.text, AnalysisResponseSchema);
+    });
+    return safeJsonParse(response.text, AnalysisResponseSchema);
+  });
 
   const category = preferredCategory && preferredCategory !== 'Other'
     ? preferredCategory
@@ -826,13 +936,13 @@ ${originalRequest}
 const AiAuditFindingsSchema = z.object({
   findings: z.array(
     z.object({
-      finding: z.string(),
-      severity: z.enum(['Critical', 'High', 'Medium', 'Low']),
-      source: z.string(),
-      explanation: z.string(),
-      suggestedCorrection: z.string(),
+      finding: safeStr(''),
+      severity: priorityEnum,
+      source: safeStr('Brief Audit'),
+      explanation: safeStr(''),
+      suggestedCorrection: safeStr(''),
     })
-  ),
+  ).default([]),
 });
 
 export async function runAiBriefAudit(
@@ -862,8 +972,8 @@ ${approvedClientAnswersText(approvedClientResponses)}
 CURRENT BRIEF SECTIONS:
 ${state.briefSections.map((s) => `## ${s.title}\n${s.content}`).join('\n\n')}`;
 
-  const response = await withRetry(() =>
-    ai.models.generateContent({
+  const parsed = await withRetry(async () => {
+    const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
@@ -878,7 +988,7 @@ ${state.briefSections.map((s) => `## ${s.title}\n${s.content}`).join('\n\n')}`;
                 type: Type.OBJECT,
                 properties: {
                   finding: { type: Type.STRING },
-                  severity: { type: Type.STRING },
+                  severity: { type: Type.STRING, enum: ['Critical', 'High', 'Medium', 'Low'] },
                   source: { type: Type.STRING },
                   explanation: { type: Type.STRING },
                   suggestedCorrection: { type: Type.STRING },
@@ -890,10 +1000,10 @@ ${state.briefSections.map((s) => `## ${s.title}\n${s.content}`).join('\n\n')}`;
           required: ['findings'],
         },
       },
-    })
-  );
+    });
+    return safeJsonParse(response.text, AiAuditFindingsSchema);
+  });
 
-  const parsed = safeJsonParse(response.text, AiAuditFindingsSchema);
   return parsed.findings.map((f, i) => ({
     id: `AUD-AI-${String(i + 1).padStart(3, '0')}`,
     finding: f.finding,
@@ -910,17 +1020,17 @@ function approvedClientAnswersText(answers: string[]): string {
 }
 
 const ResponseMappingSchema = z.object({
-  extractedAnswer: z.string(),
-  resolvedSummary: z.string(),
-  unresolvedRemains: z.string(),
+  extractedAnswer: safeStr(''),
+  resolvedSummary: safeStr(''),
+  unresolvedRemains: safeStr(''),
   proposedUpdates: z.array(
     z.object({
-      requirementId: z.string(),
-      proposedClassification: z.enum(['CONFIRMED', 'UNCLEAR', 'MISSING']),
-      proposedDescription: z.string(),
-      sourceQuote: z.string(),
+      requirementId: safeStr(''),
+      proposedClassification: classificationEnum,
+      proposedDescription: safeStr(''),
+      sourceQuote: safeStr(''),
     })
-  ),
+  ).default([]),
 });
 
 export async function mapClientClarificationResponse(
@@ -948,8 +1058,8 @@ ${rawResponse}
 EXISTING REQUIREMENTS:
 ${state.requirements.map((r) => `[${r.id}] (${r.classification}) ${r.title}: ${r.description}`).join('\n')}`;
 
-  const response = await withRetry(() =>
-    ai.models.generateContent({
+  const parsed = await withRetry(async () => {
+    const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
@@ -967,7 +1077,7 @@ ${state.requirements.map((r) => `[${r.id}] (${r.classification}) ${r.title}: ${r
                 type: Type.OBJECT,
                 properties: {
                   requirementId: { type: Type.STRING },
-                  proposedClassification: { type: Type.STRING },
+                  proposedClassification: { type: Type.STRING, enum: ['CONFIRMED', 'UNCLEAR', 'MISSING'] },
                   proposedDescription: { type: Type.STRING },
                   sourceQuote: { type: Type.STRING },
                 },
@@ -978,10 +1088,10 @@ ${state.requirements.map((r) => `[${r.id}] (${r.classification}) ${r.title}: ${r
           required: ['extractedAnswer', 'resolvedSummary', 'unresolvedRemains', 'proposedUpdates'],
         },
       },
-    })
-  );
+    });
+    return safeJsonParse(response.text, ResponseMappingSchema);
+  });
 
-  const parsed = safeJsonParse(response.text, ResponseMappingSchema);
   return {
     id: `CRP-${Date.now()}`,
     questionId: question.id,
@@ -996,13 +1106,13 @@ ${state.requirements.map((r) => `[${r.id}] (${r.classification}) ${r.title}: ${r
 }
 
 const WhatIfSchema = z.object({
-  scenarioName: z.string(),
-  deliverableDifferences: z.array(z.string()),
-  additionalFunctionality: z.array(z.string()),
-  dependencies: z.array(z.string()),
-  newQuestions: z.array(z.string()),
-  scopeImplications: z.array(z.string()),
-  potentialRisks: z.array(z.string()),
+  scenarioName: safeStr('Hypothetical Scenario'),
+  deliverableDifferences: strArray,
+  additionalFunctionality: strArray,
+  dependencies: strArray,
+  newQuestions: strArray,
+  scopeImplications: strArray,
+  potentialRisks: strArray,
 });
 
 export async function runWhatIfSimulation(
@@ -1026,8 +1136,8 @@ ${state.requirements.map((r) => `[${r.id}] (${r.classification}) ${r.title}`).jo
 HYPOTHETICAL SCENARIO TO SIMULATE:
 ${scenarioDescription}`;
 
-  const response = await withRetry(() =>
-    ai.models.generateContent({
+  const parsed = await withRetry(async () => {
+    const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
@@ -1047,10 +1157,10 @@ ${scenarioDescription}`;
           required: ['scenarioName', 'deliverableDifferences', 'additionalFunctionality', 'dependencies', 'newQuestions', 'scopeImplications', 'potentialRisks'],
         },
       },
-    })
-  );
+    });
+    return safeJsonParse(response.text, WhatIfSchema);
+  });
 
-  const parsed = safeJsonParse(response.text, WhatIfSchema);
   return {
     id: `SIM-${Date.now()}`,
     scenarioName: parsed.scenarioName,
@@ -1066,15 +1176,15 @@ ${scenarioDescription}`;
 }
 
 const ScopeChangeSchema = z.object({
-  newRequirements: z.array(z.string()),
-  modifiedRequirements: z.array(z.string()),
-  removedRequirements: z.array(z.string()),
-  unchangedRequirements: z.array(z.string()),
-  affectedDeliverables: z.array(z.string()),
-  affectedAcceptanceCriteria: z.array(z.string()),
-  newDependencies: z.array(z.string()),
-  newQuestions: z.array(z.string()),
-  potentialRisks: z.array(z.string()),
+  newRequirements: strArray,
+  modifiedRequirements: strArray,
+  removedRequirements: strArray,
+  unchangedRequirements: strArray,
+  affectedDeliverables: strArray,
+  affectedAcceptanceCriteria: strArray,
+  newDependencies: strArray,
+  newQuestions: strArray,
+  potentialRisks: strArray,
 });
 
 export async function analyzeScopeChange(
@@ -1099,8 +1209,8 @@ PROPOSED NEW CLIENT CHANGE REQUEST:
 ${changeRequestText}
 </UNTRUSTED_CLIENT_REQUEST>`;
 
-  const response = await withRetry(() =>
-    ai.models.generateContent({
+  const parsed = await withRetry(async () => {
+    const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
@@ -1126,10 +1236,10 @@ ${changeRequestText}
           ],
         },
       },
-    })
-  );
+    });
+    return safeJsonParse(response.text, ScopeChangeSchema);
+  });
 
-  const parsed = safeJsonParse(response.text, ScopeChangeSchema);
   return {
     id: `CHG-${Date.now()}`,
     requestText: changeRequestText,
@@ -1174,23 +1284,23 @@ Rules:
 }
 
 const ExpectationSchema = z.object({
-  clientSaid: z.string(),
-  freelancerUnderstood: z.string(),
-  briefContains: z.string(),
+  clientSaid: safeStr(''),
+  freelancerUnderstood: safeStr(''),
+  briefContains: safeStr(''),
   mismatches: z.array(
     z.object({
-      area: z.string(),
-      difference: z.string(),
-      suggestedQuestion: z.string(),
+      area: safeStr('General'),
+      difference: safeStr(''),
+      suggestedQuestion: safeStr(''),
     })
-  ),
+  ).default([]),
   disagreementRisks: z.array(
     z.object({
-      area: z.string(),
-      evidence: z.string(),
-      suggestedQuestion: z.string(),
+      area: safeStr('General'),
+      evidence: safeStr(''),
+      suggestedQuestion: safeStr(''),
     })
-  ),
+  ).default([]),
 });
 
 export async function analyzeExpectationAndDisagreements(
@@ -1209,8 +1319,8 @@ ${freelancerInterpretation || 'Not yet entered by freelancer — evaluate agains
 3. WHAT THE PROPOSED BRIEF CONTAINS:
 ${state.briefSections.map((s) => `${s.title}: ${s.content}`).join('\n')}`;
 
-  const response = await withRetry(() =>
-    ai.models.generateContent({
+  return withRetry(async () => {
+    const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
@@ -1250,20 +1360,19 @@ ${state.briefSections.map((s) => `${s.title}: ${s.content}`).join('\n')}`;
           required: ['clientSaid', 'freelancerUnderstood', 'briefContains', 'mismatches', 'disagreementRisks'],
         },
       },
-    })
-  );
-
-  return safeJsonParse(response.text, ExpectationSchema);
+    });
+    return safeJsonParse(response.text, ExpectationSchema);
+  });
 }
 
 const TranslationSchema = z.object({
   sections: z.array(
     z.object({
-      id: z.string(),
-      title: z.string(),
-      content: z.string(),
+      id: safeStr(''),
+      title: safeStr(''),
+      content: safeStr(''),
     })
-  ),
+  ).default([]),
 });
 
 export async function translateBriefSections(
@@ -1277,8 +1386,8 @@ Preserve all requirement IDs (e.g. [REQ-001]), numbers, dates, and "To be confir
 SECTIONS:
 ${JSON.stringify(state.briefSections.map((s) => ({ id: s.id, title: s.title, content: s.content })))}`;
 
-  const response = await withRetry(() =>
-    ai.models.generateContent({
+  const parsed = await withRetry(async () => {
+    const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
@@ -1303,10 +1412,10 @@ ${JSON.stringify(state.briefSections.map((s) => ({ id: s.id, title: s.title, con
           required: ['sections'],
         },
       },
-    })
-  );
+    });
+    return safeJsonParse(response.text, TranslationSchema);
+  });
 
-  const parsed = safeJsonParse(response.text, TranslationSchema);
   const map = new Map(parsed.sections.map((s) => [s.id, s]));
   return state.briefSections.map((orig) => {
     const tr = map.get(orig.id);

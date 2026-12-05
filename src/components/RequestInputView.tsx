@@ -51,6 +51,7 @@ export const RequestInputView: React.FC<RequestInputViewProps> = ({
   const [targetLanguage, setTargetLanguage] = useState('Same as request');
   const [inputMode, setInputMode] = useState<'client_request' | 'meeting_notes'>('client_request');
   const [loadingMode, setLoadingMode] = useState<'analyze' | 'draft' | null>(null);
+  const [savedDraft, setSavedDraft] = useState<FullProject | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showExamples, setShowExamples] = useState(false);
 
@@ -68,29 +69,37 @@ export const RequestInputView: React.FC<RequestInputViewProps> = ({
 
     setLoadingMode('analyze');
     try {
-      const created = await api.createProject({
-        title: title.trim() || undefined,
-        category,
-        original_request: requestText,
-        notes: inputMode === 'meeting_notes' ? 'Captured via Meeting Notes to Brief mode.' : '',
-      });
-      try {
-        const analyzed = await api.analyzeProject(created.project.id, {
-          preferredCategory: category !== 'Other' ? category : undefined,
-          targetBriefLanguage: targetLanguage,
+      let projectId = savedDraft?.id;
+      if (projectId && savedDraft && savedDraft.original_request === requestText) {
+        await api.updateProject(projectId, {
+          title: title.trim() || undefined,
+          category,
         });
-        onProjectCreatedAndAnalyzed(analyzed.project);
-      } catch (aiErr) {
-        // Keep the saved draft project accessible even if AI credentials are unavailable!
-        const msg =
-          aiErr instanceof ApiError
-            ? aiErr.message
-            : 'AI analysis could not complete. Your draft project was saved safely.';
-        setError(msg);
-        onDraftSaved(created.project);
+      } else {
+        const created = await api.createProject({
+          title: title.trim() || undefined,
+          category,
+          original_request: requestText,
+          notes: inputMode === 'meeting_notes' ? 'Captured via Meeting Notes to Brief mode.' : '',
+        });
+        projectId = created.project.id;
+        setSavedDraft(created.project);
       }
+
+      const analyzed = await api.analyzeProject(projectId, {
+        preferredCategory: category !== 'Other' ? category : undefined,
+        targetBriefLanguage: targetLanguage,
+      });
+      setSavedDraft(null);
+      onProjectCreatedAndAnalyzed(analyzed.project);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to create project.');
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'AI analysis could not complete.';
+      setError(msg);
     } finally {
       setLoadingMode(null);
     }
@@ -104,12 +113,17 @@ export const RequestInputView: React.FC<RequestInputViewProps> = ({
     }
     setLoadingMode('draft');
     try {
+      if (savedDraft && savedDraft.original_request === requestText) {
+        onDraftSaved(savedDraft);
+        return;
+      }
       const created = await api.createProject({
         title: title.trim() || 'Draft Project Brief',
         category,
         original_request: requestText,
         notes: inputMode === 'meeting_notes' ? 'Captured via Meeting Notes to Brief mode.' : '',
       });
+      setSavedDraft(null);
       onDraftSaved(created.project);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to save draft.');
@@ -296,9 +310,20 @@ export const RequestInputView: React.FC<RequestInputViewProps> = ({
         </div>
 
         {(error || speechError) && (
-          <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-sm text-red-700 flex items-start gap-2.5">
-            <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-            <span>{error || speechError}</span>
+          <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-sm text-red-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+              <span>{error || speechError}</span>
+            </div>
+            {savedDraft && (
+              <button
+                type="button"
+                onClick={() => onDraftSaved(savedDraft)}
+                className="px-3 py-1.5 text-xs font-medium bg-white border border-red-300 text-red-800 rounded-lg hover:bg-red-100 whitespace-nowrap shrink-0"
+              >
+                Open Saved Draft
+              </button>
+            )}
           </div>
         )}
 

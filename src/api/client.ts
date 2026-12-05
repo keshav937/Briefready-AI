@@ -1,4 +1,5 @@
 import type {
+  DashboardActivityEntry,
   FullProject,
   ProjectCategory,
   ProjectState,
@@ -150,7 +151,8 @@ export const api = {
     request<{ ok: boolean }>(`/api/templates/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   // Projects
-  listProjects: () => request<{ projects: ProjectSummary[] }>('/api/projects'),
+  listProjects: () =>
+    request<{ projects: ProjectSummary[]; recentActivity?: DashboardActivityEntry[] }>('/api/projects'),
 
   createProject: (payload: {
     title?: string;

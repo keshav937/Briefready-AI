@@ -142,7 +142,9 @@ function addActivityAndLedger(
 function getApprovedClientResponses(state: ProjectState): string[] {
   return [
     ...state.questions.filter((q) => q.answered && q.clientResponse).map((q) => q.clientResponse!),
-    ...state.clientResponseProposals.filter((p) => p.status === 'applied').map((p) => p.rawResponse),
+    ...state.clientResponseProposals
+      .filter((p) => p.status === 'applied')
+      .flatMap((p) => [p.rawResponse, ...p.proposedUpdates.map((u) => u.sourceQuote).filter(Boolean)]),
   ];
 }
 
@@ -620,7 +622,18 @@ export function createApiApp(): Express {
       };
     });
 
-    res.json({ projects: summaries });
+    const recentActivity = db
+      .prepare(
+        `SELECT a.id, a.project_id, p.title as project_title, a.action, a.detail, a.created_at
+         FROM project_activity a
+         JOIN projects p ON p.id = a.project_id
+         WHERE p.user_id = ?
+         ORDER BY a.created_at DESC
+         LIMIT 15`
+      )
+      .all(req.user!.id);
+
+    res.json({ projects: summaries, recentActivity });
   });
 
   app.post('/api/projects', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -723,7 +736,8 @@ export function createApiApp(): Express {
       nextState = enforceAssumptionFirewall(
         row.original_request,
         incoming,
-        getApprovedClientResponses(incoming)
+        getApprovedClientResponses(incoming),
+        { isAiPass: false }
       );
     }
 
@@ -1292,6 +1306,7 @@ export function createApiApp(): Express {
         targetReq.classification = upd.proposedClassification;
         targetReq.description = upd.proposedDescription;
         targetReq.lifecycleStatus = upd.proposedClassification === 'CONFIRMED' ? 'Clarified' : 'Needs clarification';
+        targetReq.isAiSuggestion = upd.proposedClassification === 'MISSING';
         targetReq.sourceRef = {
           ...targetReq.sourceRef,
           quote: upd.sourceQuote || proposal.rawResponse,
@@ -1306,7 +1321,8 @@ export function createApiApp(): Express {
     const firewalled = enforceAssumptionFirewall(
       row.original_request,
       state,
-      getApprovedClientResponses(state)
+      getApprovedClientResponses(state),
+      { isAiPass: false }
     );
     firewalled.briefSections = buildDefaultBriefSections(firewalled);
 

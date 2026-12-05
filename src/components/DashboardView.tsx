@@ -1,10 +1,11 @@
 import React from 'react';
 import { ArrowRight, FilePlus2, FolderOpen, HelpCircle, ShieldAlert } from 'lucide-react';
-import type { ProjectSummary, UserProfile } from '../types/briefready';
+import type { DashboardActivityEntry, ProjectSummary, UserProfile } from '../types/briefready';
 
 interface DashboardViewProps {
   user: UserProfile;
   projects: ProjectSummary[];
+  recentActivity: DashboardActivityEntry[];
   loading: boolean;
   onCreateNew: () => void;
   onOpenProject: (id: string) => void;
@@ -14,6 +15,7 @@ interface DashboardViewProps {
 export const DashboardView: React.FC<DashboardViewProps> = ({
   user,
   projects,
+  recentActivity,
   loading,
   onCreateNew,
   onOpenProject,
@@ -233,6 +235,35 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Recent Workspace Activity Feed */}
+      {recentActivity.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200">
+            <h2 className="font-display text-base font-semibold text-slate-900">Recent Activity</h2>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {recentActivity.slice(0, 8).map((act) => (
+              <button
+                key={act.id}
+                type="button"
+                onClick={() => onOpenProject(act.project_id)}
+                className="w-full px-6 py-3 text-left hover:bg-slate-50 transition-subtle flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <span className="font-semibold text-slate-900">{act.project_title}</span>
+                  <span aria-hidden="true" className="text-slate-400"> · </span>
+                  <span className="font-medium text-blue-700">{act.action}</span>
+                  <p className="text-slate-600 truncate mt-0.5">{act.detail}</p>
+                </div>
+                <span className="font-mono text-slate-400 shrink-0">
+                  {new Date(act.created_at).toLocaleString()}
+                </span>
+              </button>
+            ))}
           </div>
         </div>
       )}
