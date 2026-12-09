@@ -1,12 +1,18 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Activity,
   ArrowRight,
   BookTemplate,
+  Bot,
   CheckCircle2,
+  Cpu,
+  FileCheck2,
   FlaskConical,
+  GitBranch,
   KeyRound,
   MessageSquareMore,
   Plus,
+  Radar,
   Shield,
   ShieldAlert,
   Trash2,
@@ -14,6 +20,7 @@ import {
 import { api, ApiError } from '../api/client';
 import {
   PROJECT_CATEGORIES,
+  type AiStatusSummary,
   type ProjectCategory,
   type ProjectSummary,
   type ProjectTemplate,
@@ -25,6 +32,235 @@ interface GlobalProjectNavProps {
   projects: ProjectSummary[];
   onOpenProjectTab: (projectId: string, tab: WorkspaceTab) => void;
 }
+
+export const GlobalCopilotView: React.FC<GlobalProjectNavProps> = ({
+  projects,
+  onOpenProjectTab,
+}) => {
+  const active = projects.filter((p) => !p.is_archived);
+  return (
+    <div className="max-w-5xl mx-auto space-y-6">
+      <div>
+        <h1 className="font-display text-2xl font-bold text-slate-900">AI Project Copilot</h1>
+        <p className="text-sm text-slate-600 mt-1">
+          Open any project&apos;s contextual AI Copilot to ask next steps, review gaps, or check build readiness.
+        </p>
+      </div>
+      {active.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500">
+          No active projects yet. Create a new brief first to chat with AI Project Copilot.
+        </div>
+      ) : (
+        <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200">
+          {active.map((p) => (
+            <div key={p.id} className="p-5 flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">{p.title}</p>
+                <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
+                  Readiness {p.readiness?.score?.score ?? 0}/100 ({p.readiness?.score?.band ?? 'Incomplete'}) · {p.status}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenProjectTab(p.id, 'copilot')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-900 text-white rounded-xl hover:bg-slate-800 whitespace-nowrap"
+              >
+                <Bot className="w-3.5 h-3.5" />
+                Open Copilot
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const GlobalIntelligenceView: React.FC<GlobalProjectNavProps> = ({
+  projects,
+  onOpenProjectTab,
+}) => {
+  const active = projects.filter((p) => !p.is_archived);
+  return (
+    <div className="max-w-5xl mx-auto space-y-6">
+      <div>
+        <h1 className="font-display text-2xl font-bold text-slate-900">Project Intelligence &amp; Brief DNA</h1>
+        <p className="text-sm text-slate-600 mt-1">
+          Inspect 0–100 Readiness Scores, Brief DNA fingerprints, unverified assumptions, and 6-agent evaluations across all projects.
+        </p>
+      </div>
+      {active.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500">
+          No active projects yet.
+        </div>
+      ) : (
+        <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200">
+          {active.map((p) => (
+            <div key={p.id} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-slate-900">{p.title}</p>
+                <p className="text-xs text-slate-500 font-mono tabular-nums">
+                  Readiness: {p.readiness?.score?.score ?? 0}/100 · Risk: {p.riskRadar?.overallRiskScore ?? 0}/100 · Assumptions: {p.metrics?.assumptionsCount ?? 0}
+                </p>
+                {p.briefDna && (
+                  <p className="text-xs text-blue-700 font-mono">
+                    Brief DNA: {p.briefDna.signatureLabel} ({p.briefDna.fingerprintHash})
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onOpenProjectTab(p.id, 'readiness')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-xl hover:bg-slate-50 whitespace-nowrap"
+                >
+                  Readiness Score
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenProjectTab(p.id, 'source')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-900 text-white rounded-xl hover:bg-slate-800 whitespace-nowrap"
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                  Inspect Intelligence
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const GlobalRiskRadarView: React.FC<GlobalProjectNavProps> = ({
+  projects,
+  onOpenProjectTab,
+}) => {
+  const active = projects.filter((p) => !p.is_archived);
+  return (
+    <div className="max-w-5xl mx-auto space-y-6">
+      <div>
+        <h1 className="font-display text-2xl font-bold text-slate-900">AI Risk Radar Overview</h1>
+        <p className="text-sm text-slate-600 mt-1">
+          7-axis risk scores across Budget, Deadline, Scope, Technical Dependencies, Missing Information, Approval, and Resources.
+        </p>
+      </div>
+      {active.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500">
+          No active projects yet.
+        </div>
+      ) : (
+        <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200">
+          {active.map((p) => (
+            <div key={p.id} className="p-5 flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">{p.title}</p>
+                <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
+                  Risk Radar: {p.riskRadar?.overallRiskScore ?? 0}/100 ({p.riskRadar?.overallLevel ?? 'Moderate'}) · Scope Risk Meter: {p.scopeRiskMeter ?? 0}/100
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenProjectTab(p.id, 'risk-radar')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-900 text-white rounded-xl hover:bg-slate-800 whitespace-nowrap"
+              >
+                <Radar className="w-3.5 h-3.5" />
+                Open Risk Radar
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const GlobalWhatIfView: React.FC<GlobalProjectNavProps> = ({
+  projects,
+  onOpenProjectTab,
+}) => {
+  const active = projects.filter((p) => !p.is_archived);
+  return (
+    <div className="max-w-5xl mx-auto space-y-6">
+      <div>
+        <h1 className="font-display text-2xl font-bold text-slate-900">What-If Project Simulator</h1>
+        <p className="text-sm text-slate-600 mt-1">
+          Test hypothetical budget, timeline, dependency, and scope scenarios without altering official project scope.
+        </p>
+      </div>
+      {active.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500">
+          No active projects yet.
+        </div>
+      ) : (
+        <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200">
+          {active.map((p) => (
+            <div key={p.id} className="p-5 flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">{p.title}</p>
+                <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
+                  Scope Risk Meter: {p.scopeRiskMeter ?? 0}/100 · {p.status}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenProjectTab(p.id, 'scopeguard')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-900 text-white rounded-xl hover:bg-slate-800 whitespace-nowrap"
+              >
+                <GitBranch className="w-3.5 h-3.5" />
+                Open Simulator
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const GlobalHandoffView: React.FC<GlobalProjectNavProps> = ({
+  projects,
+  onOpenProjectTab,
+}) => {
+  const active = projects.filter((p) => !p.is_archived);
+  return (
+    <div className="max-w-5xl mx-auto space-y-6">
+      <div>
+        <h1 className="font-display text-2xl font-bold text-slate-900">Developer Handoff, Proposals &amp; Timelines</h1>
+        <p className="text-sm text-slate-600 mt-1">
+          Generate one-click engineering handoff packages, editable client proposals, and phased timelines.
+        </p>
+      </div>
+      {active.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500">
+          No active projects yet.
+        </div>
+      ) : (
+        <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-200">
+          {active.map((p) => (
+            <div key={p.id} className="p-5 flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">{p.title}</p>
+                <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
+                  Readiness: {p.readiness?.score?.score ?? 0}/100 · Confirmed Reqs: {p.metrics?.confirmedCount ?? 0}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenProjectTab(p.id, 'documents')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-900 text-white rounded-xl hover:bg-slate-800 whitespace-nowrap"
+              >
+                <FileCheck2 className="w-3.5 h-3.5" />
+                Open Handoff &amp; Docs
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const GlobalClarificationsView: React.FC<GlobalProjectNavProps> = ({
   projects,
@@ -372,15 +608,67 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [verifPreview, setVerifPreview] = useState<string | null>(null);
   const [newRecoveryCode, setNewRecoveryCode] = useState<string | null>(null);
   const [deletePassword, setDeletePassword] = useState('');
+  const [aiStatus, setAiStatus] = useState<AiStatusSummary | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .aiStatus()
+      .then((res) => setAiStatus(res.aiStatus))
+      .catch(() => {});
+  }, []);
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
       <div>
-        <h1 className="font-display text-2xl font-bold text-slate-900">Account Settings &amp; Privacy</h1>
-        <p className="text-sm text-slate-600 mt-1">Manage your profile, security credentials, and data privacy.</p>
+        <h1 className="font-display text-2xl font-bold text-slate-900">Account Settings &amp; AI Configuration</h1>
+        <p className="text-sm text-slate-600 mt-1">Manage your profile, security credentials, AI provider health, and data privacy.</p>
       </div>
+
+      {/* AI Provider & Resilience Status (Non-Secret) */}
+      {aiStatus && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3 text-xs">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-slate-900">
+              <Cpu className="w-4 h-4 text-blue-600" />
+              <h2 className="font-display text-base font-semibold">AI Provider &amp; Fallback Status</h2>
+            </div>
+            <span className={`font-semibold ${aiStatus.primaryConfigured ? 'text-emerald-700' : 'text-red-700'}`}>
+              {aiStatus.primaryConfigured ? 'Server API Key Configured' : 'API Key Missing'}
+            </span>
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+            <div>
+              <p className="text-slate-500">Primary Gemini Model</p>
+              <p className="font-mono font-semibold text-slate-900 mt-0.5">{aiStatus.primaryModel}</p>
+            </div>
+            <div>
+              <p className="text-slate-500">Fallback Gemini Model</p>
+              <p className="font-mono font-semibold text-slate-900 mt-0.5">
+                {aiStatus.fallbackGeminiConfigured ? aiStatus.fallbackGeminiModel : 'Disabled'}
+              </p>
+            </div>
+            <div>
+              <p className="text-slate-500">External Compatible Fallback</p>
+              <p className="font-mono font-semibold text-slate-900 mt-0.5">
+                {aiStatus.externalFallbackConfigured ? aiStatus.externalFallbackModel || 'Configured' : 'Not configured'}
+              </p>
+            </div>
+            <div>
+              <p className="text-slate-500">Telemetry (Requests / Errors)</p>
+              <p className="font-mono font-semibold text-slate-900 mt-0.5 tabular-nums">
+                {aiStatus.recentUsageCount} calls · {aiStatus.recentErrorCount} errors
+              </p>
+            </div>
+          </div>
+          {aiStatus.lastError && (
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-900">
+              <strong>Latest Upstream Event ({aiStatus.lastError.code}):</strong> {aiStatus.lastError.message}
+            </div>
+          )}
+        </div>
+      )}
 
       {msg && (
         <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-800">{msg}</div>

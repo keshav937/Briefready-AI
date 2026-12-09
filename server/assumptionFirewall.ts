@@ -2,6 +2,8 @@ import {
   SCOPE_CREEP_TRIGGERS,
   VAGUE_PHRASES_DICTIONARY,
   type AmbiguityItem,
+  type AssumptionItem,
+  type ClientIntentGap,
   type ContradictionItem,
   type DeliverableItem,
   type DuplicateCandidate,
@@ -466,10 +468,27 @@ export function enforceAssumptionFirewall(
     isAiDraft: ac.approvedByClient ? ac.isAiDraft : true,
   }));
 
+  // 6. Sanitize assumptions & detect implicit assumptions/intent gaps deterministically
+  const rawAssumptions = Array.isArray(state.assumptions) ? state.assumptions : [];
+  const sanitizedAssumptions = scanDeterministicAssumptions(
+    originalRequest,
+    rawAssumptions.map((a) => ({
+      ...a,
+      status: isAiPass && a.status === 'confirmed' ? 'unverified' : a.status,
+    })),
+    sanitizedRequirements,
+    metadata
+  );
+
+  const rawIntentGaps = Array.isArray(state.intentGaps) ? state.intentGaps : [];
+  const sanitizedIntentGaps = scanDeterministicIntentGaps(originalRequest, rawIntentGaps);
+
   return {
     ...state,
     metadata,
     requirements: sanitizedRequirements,
+    assumptions: sanitizedAssumptions,
+    intentGaps: sanitizedIntentGaps,
     ambiguities,
     contradictions,
     duplicates,
@@ -479,3 +498,115 @@ export function enforceAssumptionFirewall(
     firewallLogs: logs.slice(-50),
   };
 }
+
+export function scanDeterministicAssumptions(
+  originalRequest: string,
+  existing: AssumptionItem[],
+  requirements: RequirementItem[],
+  metadata: ProjectState['metadata']
+): AssumptionItem[] {
+  const result = [...existing];
+  const lower = originalRequest.toLowerCase();
+  const hasStatement = (kw: string) => result.some((a) => a.statement.toLowerCase().includes(kw.toLowerCase()));
+  let seq = result.length + 1;
+
+  // Detect implicit assumptions around vague UX/delivery/content expectations
+  if ((lower.includes('website') || lower.includes('site') || lower.includes('store')) && !lower.includes('copy') && !lower.includes('content') && !hasStatement('content')) {
+    result.push({
+      id: `ASM-${String(seq++).padStart(3, '0')}`,
+      category: 'Unverified Assumption',
+      statement: 'Client will supply final text copy, product data, and photography unless copywriting is explicitly contracted.',
+      originalText: null,
+      whyAssumption: 'The request mentions building a site/store without stating who writes copy or provides media assets.',
+      potentialImpact: 'Launch delays and surprise copywriting disputes if content ownership is left implicit.',
+      suggestedQuestion: 'Will you provide all final text copy and images, or should copywriting/media sourcing be scoped?',
+      status: 'unverified',
+    });
+  }
+
+  if (/\b(login|account|portal|dashboard|admin)\b/i.test(originalRequest) && !/\b(sso|oauth|2fa|mfa|password|email)\b/i.test(originalRequest) && !hasStatement('authentication')) {
+    result.push({
+      id: `ASM-${String(seq++).padStart(3, '0')}`,
+      category: 'Unverified Assumption',
+      statement: 'Standard email/password authentication is assumed rather than SSO, OAuth, or MFA.',
+      originalText: requirements.find((r) => /login|account|admin|portal|dashboard/i.test(r.title))?.sourceRef.quote ?? null,
+      whyAssumption: 'User accounts or login were mentioned without specifying authentication providers or security levels.',
+      potentialImpact: 'SSO or enterprise MFA adds substantial engineering and testing effort.',
+      suggestedQuestion: 'Should authentication use standard email/password login, or do you require Google/SSO or MFA?',
+      status: 'unverified',
+    });
+  }
+
+  if (metadata.budget === 'To be confirmed' && !hasStatement('budget')) {
+    result.push({
+      id: `ASM-${String(seq++).padStart(3, '0')}`,
+      category: 'Missing Decision',
+      statement: 'No confirmed budget range has been stated by the client.',
+      originalText: null,
+      whyAssumption: 'Scope depth and architectural choices cannot be calibrated without budget confirmation.',
+      potentialImpact: 'Risk of proposing solutions outside client financial expectations.',
+      suggestedQuestion: 'What target budget range have you allocated for this project?',
+      status: 'unverified',
+    });
+  }
+
+  return result;
+}
+
+export function scanDeterministicIntentGaps(
+  originalRequest: string,
+  existing: ClientIntentGap[]
+): ClientIntentGap[] {
+  const result = [...existing];
+  const lower = originalRequest.toLowerCase();
+  let seq = result.length + 1;
+  const hasTopic = (t: string) => result.some((g) => g.topic.toLowerCase().includes(t.toLowerCase()));
+
+  const patterns: Array<{
+    regex: RegExp;
+    topic: string;
+    impliedExpectation: string;
+    whyGapMatters: string;
+    suggestedQuestion: string;
+  }> = [
+    {
+      regex: /\b(store|shop|e-?commerce|sell|checkout|clothing|products?)\b/i,
+      topic: 'Storefront Discovery, Checkout & Returns Experience',
+      impliedExpectation: 'Clients asking for an online store typically also expect product search/filtering, inventory alerts, order confirmation emails, tax/shipping calculation, and returns handling.',
+      whyGapMatters: 'Each unstated e-commerce workflow significantly expands backend and QA scope.',
+      suggestedQuestion: 'Which store workflows are required for launch: product filtering, discount codes, tax/shipping calculation, inventory tracking, or automated order emails?',
+    },
+    {
+      regex: /\b(modern|attractive|professional|clean|sleek|redesigned?)\b/i,
+      topic: 'Visual Design Direction & Brand Identity',
+      impliedExpectation: 'Subjective aesthetic descriptors imply the client has a strong mental picture of layout, typography, imagery, and motion polish.',
+      whyGapMatters: 'Without concrete visual references or brand guidelines, the first design iteration risks mismatching client taste.',
+      suggestedQuestion: 'Do you have existing brand guidelines/logos, and can you share 2–3 reference sites whose visual style matches your goal?',
+    },
+    {
+      regex: /\b(launch|live|public|customers?|users?)\b/i,
+      topic: 'Deployment, Hosting, Domain & Post-Launch Ownership',
+      impliedExpectation: 'Clients often expect the developer to handle hosting setup, domain DNS configuration, SSL, analytics, and post-launch fixes as part of "building" the product.',
+      whyGapMatters: 'Operational launch tasks require access credentials and clear responsibility boundaries.',
+      suggestedQuestion: 'Who will own and pay for hosting, domain DNS, and third-party accounts, and what post-launch support window is expected?',
+    },
+  ];
+
+  for (const p of patterns) {
+    const match = originalRequest.match(p.regex);
+    if (match && !hasTopic(p.topic)) {
+      result.push({
+        id: `GAP-${String(seq++).padStart(3, '0')}`,
+        topic: p.topic,
+        literalPhrase: match[0],
+        impliedExpectation: p.impliedExpectation,
+        whyGapMatters: p.whyGapMatters,
+        suggestedQuestion: p.suggestedQuestion,
+        addressed: false,
+      });
+    }
+  }
+
+  return result;
+}
+

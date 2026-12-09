@@ -1,13 +1,18 @@
 import React from 'react';
 import {
+  Activity,
   BookTemplate,
+  Bot,
+  FileCheck2,
   FilePlus2,
   FlaskConical,
   FolderKanban,
+  GitBranch,
   History,
   LayoutDashboard,
   LogOut,
   MessageSquareMore,
+  Radar,
   Settings,
   ShieldAlert,
   X,
@@ -18,8 +23,13 @@ export type NavSection =
   | 'dashboard'
   | 'create'
   | 'projects'
-  | 'clarifications'
+  | 'copilot'
+  | 'intelligence'
   | 'scopeguard'
+  | 'risk-radar'
+  | 'what-if'
+  | 'handoff'
+  | 'clarifications'
   | 'quality-lab'
   | 'history'
   | 'templates'
@@ -39,8 +49,13 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ComponentTyp
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'create', label: 'Create New Brief', icon: FilePlus2 },
   { id: 'projects', label: 'My Projects', icon: FolderKanban },
-  { id: 'clarifications', label: 'Clarifications', icon: MessageSquareMore },
+  { id: 'copilot', label: 'AI Project Copilot', icon: Bot },
+  { id: 'intelligence', label: 'Project Intelligence', icon: Activity },
   { id: 'scopeguard', label: 'ScopeGuard', icon: ShieldAlert },
+  { id: 'risk-radar', label: 'Risk Radar', icon: Radar },
+  { id: 'what-if', label: 'What-If Simulator', icon: GitBranch },
+  { id: 'handoff', label: 'Developer Handoff', icon: FileCheck2 },
+  { id: 'clarifications', label: 'Clarifications', icon: MessageSquareMore },
   { id: 'quality-lab', label: 'Quality Lab', icon: FlaskConical },
   { id: 'history', label: 'History', icon: History },
   { id: 'templates', label: 'Templates', icon: BookTemplate },

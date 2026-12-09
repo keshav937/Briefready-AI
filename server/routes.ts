@@ -16,28 +16,45 @@ import {
   AiServiceError,
   analyzeClientRequest,
   analyzeExpectationAndDisagreements,
+  analyzeRequestChangeImpact,
   analyzeScopeChange,
+  buildDeveloperHandoffPackage,
+  evaluateClientConversation,
+  extractMeetingNotesToBrief,
   generateClientCommunication,
+  generateDefinitionOfDone,
+  generateEditableProposal,
   generateProjectDocument,
+  generateTimelineRoadmap,
   mapClientClarificationResponse,
   runAiBriefAudit,
+  runClientConversationTurn,
+  runMultiAgentProjectReview,
+  runProjectCopilotChat,
   runWhatIfSimulation,
   translateBriefSections,
 } from './aiEngine.ts';
+import { getAiStatusSummary } from './aiProvider.ts';
 import { enforceAssumptionFirewall } from './assumptionFirewall.ts';
 import { getDb, newId } from './db.ts';
 import {
   buildAuditReport,
   buildDefaultBriefSections,
+  computeBriefDna,
   computeScopeDrift,
+  computeScopeRiskMeter,
   createEmptyProjectState,
   evaluateProjectReadiness,
+  evaluateRiskRadar,
+  hydrateProjectState,
   runDeterministicQualityAudit,
 } from './readiness.ts';
 import {
   PROJECT_CATEGORIES,
   type ApprovalRecord,
   type BriefVersionRecord,
+  type ClientProposalDraft,
+  type CopilotMessage,
   type DecisionLedgerEntry,
   type FullProject,
   type ProjectActivityEntry,
@@ -45,6 +62,10 @@ import {
   type ProjectState,
   type ProjectStatus,
   type ProjectSummary,
+  type ProjectTimelinePlan,
+  type ReadinessAssessment,
+  type ReadinessScoreCategory,
+  type ReadinessScoreSnapshot,
 } from '../src/types/briefready.ts';
 
 function getOwnedProjectRow(projectId: string, userId: string) {
@@ -73,9 +94,43 @@ function getOwnedProjectRow(projectId: string, userId: string) {
     | undefined;
 }
 
+function recordReadinessSnapshot(
+  projectId: string,
+  versionNumber: number,
+  readiness: ReadinessAssessment
+): void {
+  if (!readiness.score) return;
+  const db = getDb();
+  const latest = db
+    .prepare('SELECT score, version_number, summary FROM readiness_history WHERE project_id = ? ORDER BY created_at DESC LIMIT 1')
+    .get(projectId) as { score: number; version_number: number; summary: string } | undefined;
+
+  if (
+    latest &&
+    latest.score === readiness.score.score &&
+    latest.version_number === versionNumber &&
+    latest.summary === readiness.score.summary
+  ) {
+    return;
+  }
+
+  db.prepare(
+    'INSERT INTO readiness_history (id, project_id, version_number, score, band, summary, breakdown_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(
+    newId('rdh'),
+    projectId,
+    versionNumber,
+    readiness.score.score,
+    readiness.score.band,
+    readiness.score.summary,
+    JSON.stringify(readiness.score.categories),
+    new Date().toISOString()
+  );
+}
+
 function hydrateFullProject(row: NonNullable<ReturnType<typeof getOwnedProjectRow>>): FullProject {
   const db = getDb();
-  const state = JSON.parse(row.state_json) as ProjectState;
+  const state = hydrateProjectState(JSON.parse(row.state_json) as Partial<ProjectState>);
   const versions = db
     .prepare('SELECT * FROM brief_versions WHERE project_id = ? ORDER BY version_number DESC')
     .all(row.id) as BriefVersionRecord[];
@@ -89,7 +144,54 @@ function hydrateFullProject(row: NonNullable<ReturnType<typeof getOwnedProjectRo
     .prepare('SELECT * FROM project_activity WHERE project_id = ? ORDER BY created_at DESC LIMIT 100')
     .all(row.id) as ProjectActivityEntry[];
 
+  const readinessHistoryRows = db
+    .prepare('SELECT * FROM readiness_history WHERE project_id = ? ORDER BY created_at DESC LIMIT 30')
+    .all(row.id) as Array<{
+      id: string;
+      project_id: string;
+      version_number: number;
+      score: number;
+      band: string;
+      summary: string;
+      breakdown_json: string;
+      created_at: string;
+    }>;
+
+  const readinessHistory: ReadinessScoreSnapshot[] = readinessHistoryRows.map((r) => ({
+    id: r.id,
+    project_id: r.project_id,
+    version_number: r.version_number,
+    score: r.score,
+    band: r.band as ReadinessScoreSnapshot['band'],
+    summary: r.summary,
+    breakdown: JSON.parse(r.breakdown_json) as ReadinessScoreCategory[],
+    created_at: r.created_at,
+  }));
+
+  const copilotRows = db
+    .prepare('SELECT * FROM ai_conversations WHERE project_id = ? ORDER BY created_at ASC LIMIT 100')
+    .all(row.id) as Array<{
+      id: string;
+      project_id: string;
+      role: 'user' | 'assistant';
+      content: string;
+      suggested_actions_json: string;
+      created_at: string;
+    }>;
+
+  const copilotMessages: CopilotMessage[] = copilotRows.map((c) => ({
+    id: c.id,
+    project_id: c.project_id,
+    role: c.role,
+    content: c.content,
+    suggestedActions: JSON.parse(c.suggested_actions_json || '[]') as string[],
+    created_at: c.created_at,
+  }));
+
   const readiness = evaluateProjectReadiness(state, approvals, row.current_version);
+  const scopeRiskMeter = computeScopeRiskMeter(state);
+  const riskRadar = evaluateRiskRadar(state, approvals, row.current_version);
+  const briefDna = computeBriefDna(state, readiness.score?.score ?? 0, scopeRiskMeter);
 
   return {
     id: row.id,
@@ -108,10 +210,28 @@ function hydrateFullProject(row: NonNullable<ReturnType<typeof getOwnedProjectRo
     updated_at: row.updated_at,
     state,
     readiness,
+    riskRadar,
+    scopeRiskMeter,
+    briefDna,
+    readinessHistory,
+    copilotMessages,
     versions,
     approvals,
     decisions,
     activity,
+    metrics: {
+      confirmedCount: state.requirements.filter((r) => r.classification === 'CONFIRMED').length,
+      unclearCount: state.requirements.filter((r) => r.classification === 'UNCLEAR').length,
+      missingCount: state.requirements.filter((r) => r.classification === 'MISSING').length,
+      unansweredCriticalQuestions: state.questions.filter((q) => !q.answered && q.priority === 'Critical').length,
+      openRisksCount: state.scopeRisks.filter((r) => !r.resolved).length,
+      contradictionsCount: state.contradictions.filter((c) => !c.resolved).length,
+      assumptionsCount: (state.assumptions ?? []).filter((a) => a.status === 'unverified').length,
+      pendingClientDecisions:
+        state.questions.filter((q) => !q.answered).length +
+        state.missingDecisions.filter((m) => !m.resolved).length,
+      analysisStatus: state.analysisStatus ?? (state.lastAnalyzedAt ? 'completed' : 'idle'),
+    },
   };
 }
 
@@ -154,11 +274,16 @@ export function createApiApp(): Express {
   app.use(express.json({ limit: '4mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    const key = process.env.GEMINI_API_KEY?.trim();
+    const aiStatus = getAiStatusSummary();
     res.json({
       status: 'ok',
-      aiConfigured: Boolean(key && key !== 'MY_GEMINI_API_KEY'),
+      aiConfigured: aiStatus.primaryConfigured || aiStatus.externalFallbackConfigured,
+      aiStatus,
     });
+  });
+
+  app.get('/api/ai/status', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ aiStatus: getAiStatusSummary() });
   });
 
   // ---------------------------------------------------------------------------
@@ -590,11 +715,15 @@ export function createApiApp(): Express {
       .all(req.user!.id) as Array<NonNullable<ReturnType<typeof getOwnedProjectRow>>>;
 
     const summaries: ProjectSummary[] = rows.map((row) => {
-      const state = JSON.parse(row.state_json) as ProjectState;
+      const state = hydrateProjectState(JSON.parse(row.state_json) as Partial<ProjectState>);
       const approvals = db
         .prepare('SELECT * FROM approval_records WHERE project_id = ?')
         .all(row.id) as ApprovalRecord[];
       const readiness = evaluateProjectReadiness(state, approvals, row.current_version);
+      const scopeRiskMeter = computeScopeRiskMeter(state);
+      const riskRadar = evaluateRiskRadar(state, approvals, row.current_version);
+      const briefDna = computeBriefDna(state, readiness.score?.score ?? 0, scopeRiskMeter);
+
       return {
         id: row.id,
         user_id: row.user_id,
@@ -611,6 +740,9 @@ export function createApiApp(): Express {
         created_at: row.created_at,
         updated_at: row.updated_at,
         readiness,
+        riskRadar,
+        scopeRiskMeter,
+        briefDna,
         metrics: {
           confirmedCount: state.requirements.filter((r) => r.classification === 'CONFIRMED').length,
           unclearCount: state.requirements.filter((r) => r.classification === 'UNCLEAR').length,
@@ -618,9 +750,22 @@ export function createApiApp(): Express {
           unansweredCriticalQuestions: state.questions.filter((q) => !q.answered && q.priority === 'Critical').length,
           openRisksCount: state.scopeRisks.filter((r) => !r.resolved).length,
           contradictionsCount: state.contradictions.filter((c) => !c.resolved).length,
+          assumptionsCount: (state.assumptions ?? []).filter((a) => a.status === 'unverified').length,
+          pendingClientDecisions:
+            state.questions.filter((q) => !q.answered).length +
+            state.missingDecisions.filter((m) => !m.resolved).length,
+          analysisStatus: state.analysisStatus ?? (state.lastAnalyzedAt ? 'completed' : 'idle'),
         },
       };
     });
+
+    const active = summaries.filter((s) => !s.is_archived);
+    const totalScore = active.reduce((sum, s) => sum + (s.readiness?.score?.score ?? 0), 0);
+    const averageReadinessScore = active.length > 0 ? Math.round(totalScore / active.length) : 0;
+    const statusDistribution: Record<string, number> = {};
+    for (const s of active) {
+      statusDistribution[s.status] = (statusDistribution[s.status] ?? 0) + 1;
+    }
 
     const recentActivity = db
       .prepare(
@@ -633,7 +778,26 @@ export function createApiApp(): Express {
       )
       .all(req.user!.id);
 
-    res.json({ projects: summaries, recentActivity });
+    res.json({
+      projects: summaries,
+      recentActivity,
+      intelligenceSummary: {
+        totalProjects: active.length,
+        averageReadinessScore,
+        readyToStartCount: active.filter(
+          (p) => (p.readiness?.score?.score ?? 0) >= 86 || p.status === 'Ready to Start' || p.status === 'Approved'
+        ).length,
+        needsClarificationCount: active.filter(
+          (p) =>
+            p.status === 'Awaiting Clarification' ||
+            p.status === 'Needs Clarification' ||
+            (p.metrics?.unansweredCriticalQuestions ?? 0) > 0
+        ).length,
+        highRiskCount: active.filter((p) => (p.riskRadar?.overallRiskScore ?? 0) >= 60).length,
+        pendingClientDecisions: active.reduce((sum, p) => sum + (p.metrics?.pendingClientDecisions ?? 0), 0),
+        statusDistribution,
+      },
+    });
   });
 
   app.post('/api/projects', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -711,7 +875,19 @@ export function createApiApp(): Express {
     const schema = z.object({
       title: z.string().min(1).max(200).optional(),
       category: z.enum(PROJECT_CATEGORIES).optional(),
-      status: z.enum(['Draft', 'Awaiting Clarification', 'In Review', 'Approved', 'Archived']).optional(),
+      status: z
+        .enum([
+          'Draft',
+          'Analyzed',
+          'Awaiting Clarification',
+          'Needs Clarification',
+          'In Review',
+          'Awaiting Approval',
+          'Approved',
+          'Ready to Start',
+          'Archived',
+        ])
+        .optional(),
       is_archived: z.number().int().min(0).max(1).optional(),
       language: z.string().max(60).optional(),
       freelancer_interpretation: z.string().max(30000).optional(),
@@ -796,7 +972,9 @@ export function createApiApp(): Express {
     tx();
 
     const updated = getOwnedProjectRow(row.id, req.user!.id)!;
-    res.json({ project: hydrateFullProject(updated) });
+    const hydrated = hydrateFullProject(updated);
+    recordReadinessSnapshot(row.id, hydrated.current_version, hydrated.readiness);
+    res.json({ project: hydrated });
   });
 
   app.post('/api/projects/:id/duplicate', requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -1053,28 +1231,42 @@ export function createApiApp(): Express {
       const schema = z.object({
         preferredCategory: z.enum(PROJECT_CATEGORIES).optional(),
         targetBriefLanguage: z.string().max(60).optional(),
+        bypassCache: z.boolean().optional(),
       });
       const parsed = schema.safeParse(req.body ?? {});
       const preferredCategory = parsed.success ? parsed.data.preferredCategory : undefined;
       const targetBriefLanguage = parsed.success ? parsed.data.targetBriefLanguage : 'Same as request';
+      const bypassCache = parsed.success ? Boolean(parsed.data.bypassCache) : false;
+
+      const db = getDb();
+      const currentState = hydrateProjectState(JSON.parse(row.state_json) as Partial<ProjectState>);
 
       try {
-        const currentState = JSON.parse(row.state_json) as ProjectState;
         const analyzedState = await analyzeClientRequest(
           row.original_request,
           preferredCategory ?? (row.category !== 'Other' ? row.category : undefined),
-          targetBriefLanguage
+          targetBriefLanguage,
+          { userId: req.user!.id, projectId: row.id, bypassCache }
         );
 
-        // Preserve user custom rules or prior manual notes if re-analyzing
+        // Preserve user custom rules, prior docs, timeline, proposal, notes when re-analyzing
         analyzedState.customRules = currentState.customRules ?? [];
+        analyzedState.definitionOfDoneSpecs = currentState.definitionOfDoneSpecs ?? [];
+        analyzedState.timelinePlan = currentState.timelinePlan ?? null;
+        analyzedState.proposalDocument = currentState.proposalDocument ?? null;
+        analyzedState.handoffPackage = currentState.handoffPackage ?? null;
+        analyzedState.meetingNotesHistory = currentState.meetingNotesHistory ?? [];
+        analyzedState.clientSimSession = currentState.clientSimSession ?? null;
         analyzedState.analysisVersion = (currentState.analysisVersion ?? 0) + 1;
 
-        const db = getDb();
         const now = new Date().toISOString();
         const nextVersion = row.current_version + 1;
         const nextStatus: ProjectStatus =
-          analyzedState.questions.length > 0 ? 'Awaiting Clarification' : 'In Review';
+          analyzedState.questions.some((q) => q.priority === 'Critical')
+            ? 'Awaiting Clarification'
+            : analyzedState.questions.length > 0
+              ? 'Needs Clarification'
+              : 'Analyzed';
         const stateJson = JSON.stringify(analyzedState);
 
         const tx = db.transaction(() => {
@@ -1097,7 +1289,7 @@ export function createApiApp(): Express {
           ).run(
             newId('run'),
             row.id,
-            'gemini-4-hydrogen',
+            analyzedState.lastAnalysisModel || 'gemini-4-hydrogen',
             row.original_request.slice(0, 1000),
             `Confirmed: ${analyzedState.requirements.filter((r) => r.classification === 'CONFIRMED').length}, Unclear: ${analyzedState.requirements.filter((r) => r.classification === 'UNCLEAR').length}, Missing: ${analyzedState.requirements.filter((r) => r.classification === 'MISSING').length}`,
             analyzedState.firewallLogs.length,
@@ -1119,18 +1311,36 @@ export function createApiApp(): Express {
           addActivityAndLedger(
             row.id,
             'AI Analysis Completed',
-            `Analyzed request under "${analyzedState.metadata.category}". Firewall checks logged: ${analyzedState.firewallLogs.length}.`
+            `Analyzed request under "${analyzedState.metadata.category}" using ${analyzedState.lastAnalysisModel ?? 'AI'}. Firewall checks logged: ${analyzedState.firewallLogs.length}.`
           );
         });
         tx();
 
+        const full = hydrateFullProject(getOwnedProjectRow(row.id, req.user!.id)!);
+        recordReadinessSnapshot(row.id, full.current_version, full.readiness);
         res.json({ project: hydrateFullProject(getOwnedProjectRow(row.id, req.user!.id)!) });
       } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'Analysis failed.';
+        const isServiceUnavailable =
+          err instanceof AiServiceError && (err.statusCode === 503 || err.statusCode === 429 || err.statusCode === 504);
+
+        // Preserve any previous requirements/analysis intact! Only record status & error message.
+        const preservedState: ProjectState = {
+          ...currentState,
+          analysisStatus: isServiceUnavailable ? 'unavailable' : 'failed',
+          lastAnalysisError: message,
+        };
+        db.prepare('UPDATE projects SET state_json = ?, updated_at = ? WHERE id = ?').run(
+          JSON.stringify(preservedState),
+          new Date().toISOString(),
+          row.id
+        );
+
         if (err instanceof AiServiceError) {
           res.status(err.statusCode).json({ error: err.message, code: err.code });
           return;
         }
-        res.status(500).json({ error: err instanceof Error ? err.message : 'Analysis failed.' });
+        res.status(500).json({ error: message });
       }
     }
   );
@@ -1721,8 +1931,11 @@ export function createApiApp(): Express {
         return;
       }
       try {
-        const state = JSON.parse(row.state_json) as ProjectState;
-        const content = await generateProjectDocument(parsed.data.docType, state);
+        const state = hydrateProjectState(JSON.parse(row.state_json) as Partial<ProjectState>);
+        const content = await generateProjectDocument(parsed.data.docType, state, {
+          userId: req.user!.id,
+          projectId: row.id,
+        });
         res.json({ docType: parsed.data.docType, content });
       } catch (err: unknown) {
         if (err instanceof AiServiceError) {
@@ -1733,6 +1946,677 @@ export function createApiApp(): Express {
       }
     }
   );
+
+  // ---------------------------------------------------------------------------
+  // FEATURE 2: AI PROJECT COPILOT
+  // ---------------------------------------------------------------------------
+  app.get('/api/projects/:id/ai/copilot', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const row = getOwnedProjectRow(String(req.params.id), req.user!.id);
+    if (!row) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    const project = hydrateFullProject(row);
+    res.json({ messages: project.copilotMessages });
+  });
+
+  app.post(
+    '/api/projects/:id/ai/copilot',
+    requireAuth,
+    rateLimit(30, 60_000),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const row = getOwnedProjectRow(String(req.params.id), req.user!.id);
+      if (!row) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      const schema = z.object({ question: z.string().min(2).max(4000) });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Please enter a question for the AI Project Copilot.' });
+        return;
+      }
+
+      const project = hydrateFullProject(row);
+      const db = getDb();
+      const questionText = parsed.data.question.trim();
+
+      try {
+        const readinessSummary = `${project.readiness.status} — Score ${project.readiness.score?.score ?? 0}/100 (${project.readiness.score?.band ?? 'Incomplete'}). Blockers: ${project.readiness.blockers.map((b) => b.reason).slice(0, 4).join('; ') || 'None'}`;
+        const reply = await runProjectCopilotChat(
+          questionText,
+          row.original_request,
+          project.state,
+          project.copilotMessages,
+          readinessSummary,
+          { userId: req.user!.id, projectId: row.id }
+        );
+
+        const now = new Date().toISOString();
+        const assistantTime = new Date(Date.now() + 2).toISOString();
+        const tx = db.transaction(() => {
+          db.prepare(
+            'INSERT INTO ai_conversations (id, project_id, user_id, role, content, suggested_actions_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+          ).run(newId('cop'), row.id, req.user!.id, 'user', questionText, '[]', now);
+
+          db.prepare(
+            'INSERT INTO ai_conversations (id, project_id, user_id, role, content, suggested_actions_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+          ).run(
+            newId('cop'),
+            row.id,
+            req.user!.id,
+            'assistant',
+            reply.answer,
+            JSON.stringify(reply.suggestedActions),
+            assistantTime
+          );
+        });
+        tx();
+
+        const updated = hydrateFullProject(getOwnedProjectRow(row.id, req.user!.id)!);
+        res.json({ messages: updated.copilotMessages, project: updated });
+      } catch (err: unknown) {
+        if (err instanceof AiServiceError) {
+          res.status(err.statusCode).json({ error: err.message, code: err.code });
+          return;
+        }
+        res.status(500).json({ error: 'Copilot failed to respond.' });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // FEATURE 11: MULTI-AGENT PROJECT REVIEW
+  // ---------------------------------------------------------------------------
+  app.post(
+    '/api/projects/:id/ai/multi-agent',
+    requireAuth,
+    rateLimit(10, 60_000),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const row = getOwnedProjectRow(String(req.params.id), req.user!.id);
+      if (!row) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      const state = hydrateProjectState(JSON.parse(row.state_json) as Partial<ProjectState>);
+      try {
+        const review = await runMultiAgentProjectReview(row.original_request, state, {
+          userId: req.user!.id,
+          projectId: row.id,
+        });
+        const nextState: ProjectState = { ...state, multiAgentReview: review };
+        const db = getDb();
+        const now = new Date().toISOString();
+        const tx = db.transaction(() => {
+          db.prepare('UPDATE projects SET state_json = ?, updated_at = ? WHERE id = ?').run(
+            JSON.stringify(nextState),
+            now,
+            row.id
+          );
+          db.prepare(
+            'INSERT INTO agent_analyses (id, project_id, model_name, provider, coordinator_summary, result_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+          ).run(
+            newId('marev'),
+            row.id,
+            review.modelUsed,
+            review.providerUsed,
+            review.coordinatorSummary,
+            JSON.stringify(review),
+            now
+          );
+          addActivityAndLedger(
+            row.id,
+            'Multi-Agent Review Completed',
+            `6 specialized AI agents + Coordinator reviewed the project (${review.modelUsed}).`
+          );
+        });
+        tx();
+        res.json({ review, project: hydrateFullProject(getOwnedProjectRow(row.id, req.user!.id)!) });
+      } catch (err: unknown) {
+        if (err instanceof AiServiceError) {
+          res.status(err.statusCode).json({ error: err.message, code: err.code });
+          return;
+        }
+        res.status(500).json({ error: 'Multi-Agent Review failed.' });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // FEATURE 9: AI CHANGE IMPACT ANALYZER (BEFORE VS AFTER REQUEST)
+  // ---------------------------------------------------------------------------
+  app.post(
+    '/api/projects/:id/ai/change-impact',
+    requireAuth,
+    rateLimit(15, 60_000),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const row = getOwnedProjectRow(String(req.params.id), req.user!.id);
+      if (!row) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      const schema = z.object({ updatedRequestText: z.string().min(10).max(50000) });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Please paste the updated client request (minimum 10 characters).' });
+        return;
+      }
+      const project = hydrateFullProject(row);
+      try {
+        const report = await analyzeRequestChangeImpact(
+          row.original_request,
+          parsed.data.updatedRequestText.trim(),
+          project.state,
+          project.readiness.score?.score ?? 0,
+          { userId: req.user!.id, projectId: row.id }
+        );
+        const nextState: ProjectState = {
+          ...project.state,
+          changeImpactReports: [report, ...(project.state.changeImpactReports ?? [])].slice(0, 15),
+        };
+        const db = getDb();
+        const now = new Date().toISOString();
+        db.prepare('UPDATE projects SET state_json = ?, updated_at = ? WHERE id = ?').run(
+          JSON.stringify(nextState),
+          now,
+          row.id
+        );
+        db.prepare(
+          'INSERT INTO project_scenarios (id, project_id, scenario_type, scenario_text, result_json, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+        ).run(newId('scn'), row.id, 'change_impact', parsed.data.updatedRequestText.slice(0, 2000), JSON.stringify(report), now);
+        addActivityAndLedger(row.id, 'Change Impact Analyzed', `Compared updated client request against v${row.current_version}.`);
+        res.json({ report, project: hydrateFullProject(getOwnedProjectRow(row.id, req.user!.id)!) });
+      } catch (err: unknown) {
+        if (err instanceof AiServiceError) {
+          res.status(err.statusCode).json({ error: err.message, code: err.code });
+          return;
+        }
+        res.status(500).json({ error: 'Change impact analysis failed.' });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // FEATURE 7: AI CLIENT CONVERSATION SIMULATOR
+  // ---------------------------------------------------------------------------
+  app.post(
+    '/api/projects/:id/ai/client-sim',
+    requireAuth,
+    rateLimit(30, 60_000),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const row = getOwnedProjectRow(String(req.params.id), req.user!.id);
+      if (!row) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      const schema = z.object({
+        focusTopic: z.string().min(2).max(100),
+        message: z.string().min(2).max(4000),
+        reset: z.boolean().optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Focus topic and message are required.' });
+        return;
+      }
+
+      const state = hydrateProjectState(JSON.parse(row.state_json) as Partial<ProjectState>);
+      const existingSession = parsed.data.reset ? null : state.clientSimSession;
+      const priorTurns = existingSession?.turns ?? [];
+
+      try {
+        const reply = await runClientConversationTurn(
+          parsed.data.focusTopic,
+          parsed.data.message.trim(),
+          row.original_request,
+          state,
+          priorTurns,
+          { userId: req.user!.id, projectId: row.id }
+        );
+
+        const now = new Date().toISOString();
+        const nextTurns = [
+          ...priorTurns,
+          {
+            id: newId('simt'),
+            role: 'freelancer' as const,
+            message: parsed.data.message.trim(),
+            focusTopic: parsed.data.focusTopic,
+            createdAt: now,
+          },
+          {
+            id: newId('simt'),
+            role: 'client' as const,
+            message: reply.clientReply,
+            focusTopic: parsed.data.focusTopic,
+            createdAt: new Date(Date.now() + 2).toISOString(),
+          },
+        ];
+
+        const nextSession = {
+          id: existingSession?.id ?? newId('csim'),
+          focusTopic: parsed.data.focusTopic,
+          turns: nextTurns,
+          report: existingSession?.report ?? null,
+          updatedAt: now,
+        };
+
+        const nextState: ProjectState = { ...state, clientSimSession: nextSession };
+        const db = getDb();
+        db.prepare('UPDATE projects SET state_json = ?, updated_at = ? WHERE id = ?').run(
+          JSON.stringify(nextState),
+          now,
+          row.id
+        );
+
+        res.json({ session: nextSession, project: hydrateFullProject(getOwnedProjectRow(row.id, req.user!.id)!) });
+      } catch (err: unknown) {
+        if (err instanceof AiServiceError) {
+          res.status(err.statusCode).json({ error: err.message, code: err.code });
+          return;
+        }
+        res.status(500).json({ error: 'Client simulation turn failed.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/projects/:id/ai/client-sim/report',
+    requireAuth,
+    rateLimit(15, 60_000),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const row = getOwnedProjectRow(String(req.params.id), req.user!.id);
+      if (!row) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      const state = hydrateProjectState(JSON.parse(row.state_json) as Partial<ProjectState>);
+      const session = state.clientSimSession;
+      if (!session || session.turns.length === 0) {
+        res.status(400).json({ error: 'Start a practice conversation before generating a Meeting Prep Report.' });
+        return;
+      }
+      try {
+        const report = await evaluateClientConversation(session.focusTopic, session.turns, state, {
+          userId: req.user!.id,
+          projectId: row.id,
+        });
+        const nextSession = { ...session, report, updatedAt: new Date().toISOString() };
+        const nextState: ProjectState = { ...state, clientSimSession: nextSession };
+        const db = getDb();
+        db.prepare('UPDATE projects SET state_json = ?, updated_at = ? WHERE id = ?').run(
+          JSON.stringify(nextState),
+          new Date().toISOString(),
+          row.id
+        );
+        res.json({ report, project: hydrateFullProject(getOwnedProjectRow(row.id, req.user!.id)!) });
+      } catch (err: unknown) {
+        if (err instanceof AiServiceError) {
+          res.status(err.statusCode).json({ error: err.message, code: err.code });
+          return;
+        }
+        res.status(500).json({ error: 'Failed to generate Meeting Preparation Report.' });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // FEATURE 19: DEFINITION OF DONE GENERATOR
+  // ---------------------------------------------------------------------------
+  app.post(
+    '/api/projects/:id/ai/definition-of-done',
+    requireAuth,
+    rateLimit(20, 60_000),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const row = getOwnedProjectRow(String(req.params.id), req.user!.id);
+      if (!row) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      const schema = z.object({ requirementId: z.string().min(1) });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Requirement ID is required.' });
+        return;
+      }
+      const state = hydrateProjectState(JSON.parse(row.state_json) as Partial<ProjectState>);
+      const targetReq = state.requirements.find((r) => r.id === parsed.data.requirementId);
+      if (!targetReq) {
+        res.status(404).json({ error: 'Requirement not found.' });
+        return;
+      }
+      try {
+        const dod = await generateDefinitionOfDone(targetReq, state, {
+          userId: req.user!.id,
+          projectId: row.id,
+        });
+        const existingSpecs = (state.definitionOfDoneSpecs ?? []).filter(
+          (s) => s.requirementId !== targetReq.id
+        );
+        const nextState: ProjectState = {
+          ...state,
+          definitionOfDoneSpecs: [dod, ...existingSpecs],
+        };
+        const db = getDb();
+        db.prepare('UPDATE projects SET state_json = ?, updated_at = ? WHERE id = ?').run(
+          JSON.stringify(nextState),
+          new Date().toISOString(),
+          row.id
+        );
+        addActivityAndLedger(row.id, 'Definition of Done Generated', `Generated measurable DoD spec for ${targetReq.id}.`);
+        res.json({ dod, project: hydrateFullProject(getOwnedProjectRow(row.id, req.user!.id)!) });
+      } catch (err: unknown) {
+        if (err instanceof AiServiceError) {
+          res.status(err.statusCode).json({ error: err.message, code: err.code });
+          return;
+        }
+        res.status(500).json({ error: 'Definition of Done generation failed.' });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // FEATURE 20: AI MEETING-TO-BRIEF CONVERTER
+  // ---------------------------------------------------------------------------
+  app.post(
+    '/api/projects/:id/ai/meeting-notes',
+    requireAuth,
+    rateLimit(15, 60_000),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const row = getOwnedProjectRow(String(req.params.id), req.user!.id);
+      if (!row) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      const schema = z.object({ rawNotes: z.string().min(10).max(50000) });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Please paste meeting notes or a call transcript (min 10 characters).' });
+        return;
+      }
+      const state = hydrateProjectState(JSON.parse(row.state_json) as Partial<ProjectState>);
+      try {
+        const extraction = await extractMeetingNotesToBrief(parsed.data.rawNotes.trim(), state, {
+          userId: req.user!.id,
+          projectId: row.id,
+        });
+        const nextState: ProjectState = {
+          ...state,
+          meetingNotesHistory: [extraction, ...(state.meetingNotesHistory ?? [])],
+        };
+        const db = getDb();
+        const now = new Date().toISOString();
+        db.prepare('UPDATE projects SET state_json = ?, updated_at = ? WHERE id = ?').run(
+          JSON.stringify(nextState),
+          now,
+          row.id
+        );
+        db.prepare(
+          'INSERT INTO meeting_notes (id, project_id, raw_notes, extraction_json, status, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+        ).run(extraction.id, row.id, extraction.rawNotes, JSON.stringify(extraction), 'pending_review', now);
+        addActivityAndLedger(row.id, 'Meeting Notes Extracted', 'Extracted structured requirements and questions from meeting notes (pending review).');
+        res.json({ extraction, project: hydrateFullProject(getOwnedProjectRow(row.id, req.user!.id)!) });
+      } catch (err: unknown) {
+        if (err instanceof AiServiceError) {
+          res.status(err.statusCode).json({ error: err.message, code: err.code });
+          return;
+        }
+        res.status(500).json({ error: 'Meeting notes extraction failed.' });
+      }
+    }
+  );
+
+  app.post('/api/projects/:id/ai/apply-meeting-notes', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const row = getOwnedProjectRow(String(req.params.id), req.user!.id);
+    if (!row) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    const schema = z.object({
+      extractionId: z.string().min(1),
+      action: z.enum(['apply', 'discard']),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Extraction ID and action required.' });
+      return;
+    }
+
+    const db = getDb();
+    const state = hydrateProjectState(JSON.parse(row.state_json) as Partial<ProjectState>);
+    const target = (state.meetingNotesHistory ?? []).find((m) => m.id === parsed.data.extractionId);
+    if (!target) {
+      res.status(404).json({ error: 'Meeting notes extraction not found.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    if (parsed.data.action === 'discard') {
+      target.status = 'discarded';
+      db.prepare('UPDATE projects SET state_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(state), now, row.id);
+      db.prepare("UPDATE meeting_notes SET status = 'discarded' WHERE id = ?").run(target.id);
+      res.json({ project: hydrateFullProject(getOwnedProjectRow(row.id, req.user!.id)!) });
+      return;
+    }
+
+    target.status = 'applied';
+    let nextReqSeq = state.requirements.length + 1;
+    for (const nr of target.newRequirements) {
+      state.requirements.push({
+        id: `REQ-${String(nextReqSeq++).padStart(3, '0')}`,
+        title: nr.slice(0, 80),
+        description: nr,
+        domain: 'Functional',
+        classification: 'CONFIRMED',
+        lifecycleStatus: 'Clarified',
+        evidenceStrength: 'Strong',
+        confidence: 88,
+        sourceRef: {
+          id: `SRC-MTG-${nextReqSeq}`,
+          quote: target.rawNotes.slice(0, 240),
+          sentence: nr,
+          startIndex: null,
+          endIndex: null,
+          sourceType: 'client_response',
+          sourceLabel: `Meeting Notes (${target.id})`,
+        },
+        explanation: 'Confirmed by human review from client meeting notes.',
+        whyItMatters: 'Added during client alignment meeting.',
+        suggestedQuestion: null,
+        relatedIds: [],
+        priority: 'High',
+        priorityProposedByAi: false,
+        priorityBasis: 'Confirmed from meeting notes',
+        completenessMissing: [],
+        testabilityNote: null,
+        feasibilityNote: null,
+        atomicitySuggestion: null,
+        isAiSuggestion: false,
+      });
+    }
+
+    let nextQSeq = state.questions.length + 1;
+    for (const pq of target.pendingQuestions) {
+      state.questions.push({
+        id: `CLQ-${String(nextQSeq++).padStart(3, '0')}`,
+        question: pq,
+        priority: 'Important',
+        group: 'Project scope',
+        linkedRequirementId: null,
+        sourceReason: `Open question from Meeting (${target.id})`,
+        answered: false,
+        clientResponse: null,
+        responseRecordedAt: null,
+        isCustom: false,
+      });
+    }
+
+    state.briefSections = buildDefaultBriefSections(state);
+    const nextVersion = row.current_version + 1;
+    const stateJson = JSON.stringify(state);
+
+    const tx = db.transaction(() => {
+      db.prepare("UPDATE meeting_notes SET status = 'applied' WHERE id = ?").run(target.id);
+      db.prepare(
+        'INSERT INTO brief_versions (id, project_id, version_number, label, summary, state_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        newId('ver'),
+        row.id,
+        nextVersion,
+        `Meeting Notes Applied (${target.id})`,
+        `Added ${target.newRequirements.length} requirement(s) and ${target.pendingQuestions.length} question(s) from meeting notes.`,
+        stateJson,
+        now
+      );
+      db.prepare('UPDATE projects SET state_json = ?, current_version = ?, updated_at = ? WHERE id = ?').run(
+        stateJson,
+        nextVersion,
+        now,
+        row.id
+      );
+      addActivityAndLedger(row.id, 'Meeting Notes Applied', `Applied extracted meeting notes to v${nextVersion}.`, {
+        eventType: 'Client Answer',
+        title: `Meeting Notes Applied (${target.id})`,
+        detail: `${target.clientDecisions.join('; ') || target.newRequirements.join('; ')}`,
+        sourceRef: target.id,
+      });
+    });
+    tx();
+
+    res.json({ project: hydrateFullProject(getOwnedProjectRow(row.id, req.user!.id)!) });
+  });
+
+  // ---------------------------------------------------------------------------
+  // FEATURES 12, 13, 14: HANDOFF PACKAGE, PROPOSAL GENERATOR & TIMELINE BUILDER
+  // ---------------------------------------------------------------------------
+  app.post(
+    '/api/projects/:id/ai/proposal',
+    requireAuth,
+    rateLimit(15, 60_000),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const row = getOwnedProjectRow(String(req.params.id), req.user!.id);
+      if (!row) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      const state = hydrateProjectState(JSON.parse(row.state_json) as Partial<ProjectState>);
+      try {
+        const proposal = await generateEditableProposal(state, { userId: req.user!.id, projectId: row.id });
+        const nextState: ProjectState = { ...state, proposalDocument: proposal };
+        const db = getDb();
+        const now = new Date().toISOString();
+        db.prepare('UPDATE projects SET state_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(nextState), now, row.id);
+        db.prepare(
+          'INSERT INTO project_proposals (id, project_id, proposal_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET proposal_json = excluded.proposal_json, updated_at = excluded.updated_at'
+        ).run(proposal.id, row.id, JSON.stringify(proposal), now);
+        addActivityAndLedger(row.id, 'Client Proposal Generated', 'Generated editable client proposal grounded in project scope.');
+        res.json({ proposal, project: hydrateFullProject(getOwnedProjectRow(row.id, req.user!.id)!) });
+      } catch (err: unknown) {
+        if (err instanceof AiServiceError) {
+          res.status(err.statusCode).json({ error: err.message, code: err.code });
+          return;
+        }
+        res.status(500).json({ error: 'Proposal generation failed.' });
+      }
+    }
+  );
+
+  app.patch('/api/projects/:id/proposal', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const row = getOwnedProjectRow(String(req.params.id), req.user!.id);
+    if (!row) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    const proposal = req.body?.proposal as ClientProposalDraft | undefined;
+    if (!proposal) {
+      res.status(400).json({ error: 'Proposal payload is required.' });
+      return;
+    }
+    const state = hydrateProjectState(JSON.parse(row.state_json) as Partial<ProjectState>);
+    const now = new Date().toISOString();
+    const updatedProposal: ClientProposalDraft = { ...proposal, updatedAt: now };
+    const nextState: ProjectState = { ...state, proposalDocument: updatedProposal };
+    const db = getDb();
+    db.prepare('UPDATE projects SET state_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(nextState), now, row.id);
+    db.prepare(
+      'INSERT INTO project_proposals (id, project_id, proposal_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET proposal_json = excluded.proposal_json, updated_at = excluded.updated_at'
+    ).run(updatedProposal.id || newId('prp'), row.id, JSON.stringify(updatedProposal), now);
+    res.json({ proposal: updatedProposal, project: hydrateFullProject(getOwnedProjectRow(row.id, req.user!.id)!) });
+  });
+
+  app.post(
+    '/api/projects/:id/ai/timeline',
+    requireAuth,
+    rateLimit(15, 60_000),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const row = getOwnedProjectRow(String(req.params.id), req.user!.id);
+      if (!row) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      const state = hydrateProjectState(JSON.parse(row.state_json) as Partial<ProjectState>);
+      try {
+        const timeline = await generateTimelineRoadmap(state, { userId: req.user!.id, projectId: row.id });
+        const nextState: ProjectState = { ...state, timelinePlan: timeline };
+        const db = getDb();
+        const now = new Date().toISOString();
+        db.prepare('UPDATE projects SET state_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(nextState), now, row.id);
+        db.prepare(
+          'INSERT INTO project_timelines (id, project_id, timeline_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET timeline_json = excluded.timeline_json, updated_at = excluded.updated_at'
+        ).run(timeline.id, row.id, JSON.stringify(timeline), now);
+        addActivityAndLedger(row.id, 'Timeline Roadmap Built', `Created ${timeline.phases.length}-phase project roadmap.`);
+        res.json({ timeline, project: hydrateFullProject(getOwnedProjectRow(row.id, req.user!.id)!) });
+      } catch (err: unknown) {
+        if (err instanceof AiServiceError) {
+          res.status(err.statusCode).json({ error: err.message, code: err.code });
+          return;
+        }
+        res.status(500).json({ error: 'Timeline generation failed.' });
+      }
+    }
+  );
+
+  app.patch('/api/projects/:id/timeline', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const row = getOwnedProjectRow(String(req.params.id), req.user!.id);
+    if (!row) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    const timeline = req.body?.timeline as ProjectTimelinePlan | undefined;
+    if (!timeline) {
+      res.status(400).json({ error: 'Timeline payload is required.' });
+      return;
+    }
+    const state = hydrateProjectState(JSON.parse(row.state_json) as Partial<ProjectState>);
+    const now = new Date().toISOString();
+    const updatedTimeline: ProjectTimelinePlan = { ...timeline, updatedAt: now };
+    const nextState: ProjectState = { ...state, timelinePlan: updatedTimeline };
+    const db = getDb();
+    db.prepare('UPDATE projects SET state_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(nextState), now, row.id);
+    db.prepare(
+      'INSERT INTO project_timelines (id, project_id, timeline_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET timeline_json = excluded.timeline_json, updated_at = excluded.updated_at'
+    ).run(updatedTimeline.id || newId('tml'), row.id, JSON.stringify(updatedTimeline), now);
+    res.json({ timeline: updatedTimeline, project: hydrateFullProject(getOwnedProjectRow(row.id, req.user!.id)!) });
+  });
+
+  app.post('/api/projects/:id/ai/handoff', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const row = getOwnedProjectRow(String(req.params.id), req.user!.id);
+    if (!row) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    const state = hydrateProjectState(JSON.parse(row.state_json) as Partial<ProjectState>);
+    const handoff = buildDeveloperHandoffPackage(state, row.original_request);
+    const nextState: ProjectState = { ...state, handoffPackage: handoff };
+    const db = getDb();
+    const now = new Date().toISOString();
+    db.prepare('UPDATE projects SET state_json = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(nextState), now, row.id);
+    db.prepare(
+      'INSERT INTO handoff_documents (id, project_id, handoff_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET handoff_json = excluded.handoff_json, updated_at = excluded.updated_at'
+    ).run(handoff.id, row.id, JSON.stringify(handoff), now);
+    addActivityAndLedger(row.id, 'Developer Handoff Generated', `Generated developer handoff package (${handoff.confirmedRequirements.length} confirmed reqs).`);
+    res.json({ handoff, project: hydrateFullProject(getOwnedProjectRow(row.id, req.user!.id)!) });
+  });
 
   return app;
 }

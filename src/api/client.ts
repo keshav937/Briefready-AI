@@ -1,4 +1,7 @@
 import type {
+  AiStatusSummary,
+  ClientProposalDraft,
+  CopilotMessage,
   DashboardActivityEntry,
   FullProject,
   ProjectCategory,
@@ -6,6 +9,7 @@ import type {
   ProjectStatus,
   ProjectSummary,
   ProjectTemplate,
+  ProjectTimelinePlan,
   UserProfile,
 } from '../types/briefready';
 
@@ -66,8 +70,19 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+export interface DashboardIntelligenceSummary {
+  totalProjects: number;
+  averageReadinessScore: number;
+  readyToStartCount: number;
+  needsClarificationCount: number;
+  highRiskCount: number;
+  pendingClientDecisions: number;
+  statusDistribution: Record<string, number>;
+}
+
 export const api = {
-  health: () => request<{ status: string; aiConfigured: boolean }>('/api/health'),
+  health: () => request<{ status: string; aiConfigured: boolean; aiStatus?: AiStatusSummary }>('/api/health'),
+  aiStatus: () => request<{ aiStatus: AiStatusSummary }>('/api/ai/status'),
 
   // Auth
   register: (payload: { email: string; name: string; password: string; role?: string; company?: string }) =>
@@ -152,7 +167,11 @@ export const api = {
 
   // Projects
   listProjects: () =>
-    request<{ projects: ProjectSummary[]; recentActivity?: DashboardActivityEntry[] }>('/api/projects'),
+    request<{
+      projects: ProjectSummary[];
+      recentActivity?: DashboardActivityEntry[];
+      intelligenceSummary?: DashboardIntelligenceSummary;
+    }>('/api/projects'),
 
   createProject: (payload: {
     title?: string;
@@ -227,7 +246,10 @@ export const api = {
     }),
 
   // AI Operations
-  analyzeProject: (id: string, payload?: { preferredCategory?: ProjectCategory; targetBriefLanguage?: string }) =>
+  analyzeProject: (
+    id: string,
+    payload?: { preferredCategory?: ProjectCategory; targetBriefLanguage?: string; bypassCache?: boolean }
+  ) =>
     request<{ project: FullProject }>(`/api/projects/${encodeURIComponent(id)}/ai/analyze`, {
       method: 'POST',
       body: JSON.stringify(payload ?? {}),
@@ -298,4 +320,82 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ docType }),
     }),
+
+  // New Intelligence Endpoints
+  getCopilotMessages: (id: string) =>
+    request<{ messages: CopilotMessage[] }>(`/api/projects/${encodeURIComponent(id)}/ai/copilot`),
+
+  askCopilot: (id: string, question: string) =>
+    request<{ messages: CopilotMessage[]; project: FullProject }>(
+      `/api/projects/${encodeURIComponent(id)}/ai/copilot`,
+      { method: 'POST', body: JSON.stringify({ question }) }
+    ),
+
+  runMultiAgentReview: (id: string) =>
+    request<{ project: FullProject }>(`/api/projects/${encodeURIComponent(id)}/ai/multi-agent`, {
+      method: 'POST',
+    }),
+
+  analyzeChangeImpact: (id: string, updatedRequestText: string) =>
+    request<{ project: FullProject }>(`/api/projects/${encodeURIComponent(id)}/ai/change-impact`, {
+      method: 'POST',
+      body: JSON.stringify({ updatedRequestText }),
+    }),
+
+  sendClientSimTurn: (id: string, payload: { focusTopic: string; message: string; reset?: boolean }) =>
+    request<{ project: FullProject }>(`/api/projects/${encodeURIComponent(id)}/ai/client-sim`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  generateClientSimReport: (id: string) =>
+    request<{ project: FullProject }>(`/api/projects/${encodeURIComponent(id)}/ai/client-sim/report`, {
+      method: 'POST',
+    }),
+
+  generateDefinitionOfDone: (id: string, requirementId: string) =>
+    request<{ project: FullProject }>(`/api/projects/${encodeURIComponent(id)}/ai/definition-of-done`, {
+      method: 'POST',
+      body: JSON.stringify({ requirementId }),
+    }),
+
+  extractMeetingNotes: (id: string, rawNotes: string) =>
+    request<{ project: FullProject }>(`/api/projects/${encodeURIComponent(id)}/ai/meeting-notes`, {
+      method: 'POST',
+      body: JSON.stringify({ rawNotes }),
+    }),
+
+  applyMeetingNotes: (id: string, payload: { extractionId: string; action: 'apply' | 'discard' }) =>
+    request<{ project: FullProject }>(`/api/projects/${encodeURIComponent(id)}/ai/apply-meeting-notes`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  generateProposal: (id: string) =>
+    request<{ project: FullProject }>(`/api/projects/${encodeURIComponent(id)}/ai/proposal`, {
+      method: 'POST',
+    }),
+
+  saveProposal: (id: string, proposal: ClientProposalDraft) =>
+    request<{ project: FullProject }>(`/api/projects/${encodeURIComponent(id)}/proposal`, {
+      method: 'PATCH',
+      body: JSON.stringify({ proposal }),
+    }),
+
+  generateTimeline: (id: string) =>
+    request<{ project: FullProject }>(`/api/projects/${encodeURIComponent(id)}/ai/timeline`, {
+      method: 'POST',
+    }),
+
+  saveTimeline: (id: string, timeline: ProjectTimelinePlan) =>
+    request<{ project: FullProject }>(`/api/projects/${encodeURIComponent(id)}/timeline`, {
+      method: 'PATCH',
+      body: JSON.stringify({ timeline }),
+    }),
+
+  generateHandoff: (id: string) =>
+    request<{ project: FullProject }>(`/api/projects/${encodeURIComponent(id)}/ai/handoff`, {
+      method: 'POST',
+    }),
 };
+

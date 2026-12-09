@@ -54,6 +54,7 @@ export const EditableBriefTab: React.FC<EditableBriefTabProps> = ({
   const [translating, setTranslating] = useState(false);
   const [docOutput, setDocOutput] = useState<{ title: string; content: string } | null>(null);
   const [docLoading, setDocLoading] = useState<string | null>(null);
+  const [dodLoadingReqId, setDodLoadingReqId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [newCriterionReqId, setNewCriterionReqId] = useState(project.state.requirements[0]?.id ?? 'GENERAL');
@@ -649,6 +650,105 @@ export const EditableBriefTab: React.FC<EditableBriefTabProps> = ({
               ))}
             </div>
           )}
+
+          {/* Definition of Done Generator (Feature 19) */}
+          <div className="pt-4 border-t border-slate-200 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-slate-900">
+                  Definition of Done Generator (Vague → Measurable Engineering Criteria)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Convert vague or high-level requirements into actionable Functionality, Usability, Responsiveness, Security, Performance, and Testing checklists.
+                </p>
+              </div>
+            </div>
+
+            {project.state.requirements.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {project.state.requirements.slice(0, 12).map((req) => (
+                  <button
+                    key={req.id}
+                    type="button"
+                    disabled={dodLoadingReqId !== null}
+                    onClick={async () => {
+                      setDodLoadingReqId(req.id);
+                      setError(null);
+                      try {
+                        const res = await api.generateDefinitionOfDone(project.id, req.id);
+                        onProjectChange(res.project);
+                      } catch (err) {
+                        setError(err instanceof ApiError ? err.message : 'Failed to generate Definition of Done.');
+                      } finally {
+                        setDodLoadingReqId(null);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-300 rounded-lg text-slate-700 hover:border-blue-400 hover:text-blue-700 disabled:opacity-50"
+                  >
+                    <span className="font-mono">{req.id}</span>
+                    <span>{dodLoadingReqId === req.id ? 'Generating DoD...' : `Generate DoD`}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {(project.state.definitionOfDoneSpecs ?? []).length > 0 && (
+              <div className="space-y-3">
+                {(project.state.definitionOfDoneSpecs ?? []).map((dod) => (
+                  <div key={dod.id} className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-mono font-semibold text-slate-900">
+                          {dod.id} · {dod.requirementId}
+                        </span>
+                        <p className="text-slate-600 mt-0.5 italic">&ldquo;{dod.vagueStatement}&rdquo;</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const next = (project.state.definitionOfDoneSpecs ?? []).map((item) =>
+                            item.id === dod.id ? { ...item, approved: !item.approved } : item
+                          );
+                          await onUpdateState(
+                            { ...project.state, definitionOfDoneSpecs: next },
+                            `Updated Definition of Done ${dod.id} approval`
+                          );
+                        }}
+                        className={`px-3 py-1 rounded-lg border font-medium ${
+                          dod.approved
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-white text-slate-700 border-slate-300'
+                        }`}
+                      >
+                        {dod.approved ? 'DoD Approved' : 'Draft — Click to Approve'}
+                      </button>
+                    </div>
+                    <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {(
+                        [
+                          { title: 'Functionality', items: dod.functionality },
+                          { title: 'Usability', items: dod.usability },
+                          { title: 'Responsiveness', items: dod.responsiveness },
+                          { title: 'Security', items: dod.security },
+                          { title: 'Performance', items: dod.performance },
+                          { title: 'Testing', items: dod.testing },
+                        ] as const
+                      ).map((cat) => (
+                        <div key={cat.title} className="p-2.5 bg-white border border-slate-200 rounded-lg">
+                          <p className="font-semibold text-slate-900 mb-1">{cat.title}</p>
+                          <ul className="list-disc pl-4 space-y-0.5 text-slate-600">
+                            {cat.items.map((x, idx) => (
+                              <li key={idx}>{x}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           {/* Add Custom Acceptance Criterion */}
           <form

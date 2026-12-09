@@ -35,12 +35,18 @@ export type PriorityLevel = 'Critical' | 'High' | 'Medium' | 'Low';
 
 export type ProjectStatus =
   | 'Draft'
+  | 'Analyzed'
   | 'Awaiting Clarification'
+  | 'Needs Clarification'
   | 'In Review'
+  | 'Awaiting Approval'
   | 'Approved'
+  | 'Ready to Start'
   | 'Archived';
 
 export type ReadinessStatus = 'READY' | 'NEEDS CLARIFICATION' | 'NOT READY';
+
+export type AnalysisStatus = 'idle' | 'pending' | 'completed' | 'failed' | 'unavailable';
 
 export interface SourceReference {
   id: string;
@@ -77,6 +83,7 @@ export interface RequirementItem {
   classification: ClassificationStatus;
   lifecycleStatus: LifecycleStatus;
   evidenceStrength: EvidenceStrength;
+  confidence?: number;
   sourceRef: SourceReference;
   explanation: string;
   whyItMatters: string;
@@ -90,6 +97,32 @@ export interface RequirementItem {
   feasibilityNote: string | null;
   atomicitySuggestion: string | null;
   isAiSuggestion: boolean;
+}
+
+export interface AssumptionItem {
+  id: string;
+  category:
+    | 'Explicitly Confirmed Fact'
+    | 'Reasonable Interpretation'
+    | 'Unverified Assumption'
+    | 'Missing Decision';
+  statement: string;
+  originalText: string | null;
+  whyAssumption: string;
+  potentialImpact: string;
+  suggestedQuestion: string;
+  status: 'unverified' | 'confirmed' | 'rejected' | 'clarification_requested';
+  resolutionNote?: string;
+}
+
+export interface ClientIntentGap {
+  id: string;
+  topic: string;
+  literalPhrase: string;
+  impliedExpectation: string;
+  whyGapMatters: string;
+  suggestedQuestion: string;
+  addressed: boolean;
 }
 
 export interface AmbiguityItem {
@@ -242,6 +275,20 @@ export interface AcceptanceCriterion {
   isAiDraft: boolean;
 }
 
+export interface DefinitionOfDoneSpec {
+  id: string;
+  requirementId: string;
+  vagueStatement: string;
+  functionality: string[];
+  usability: string[];
+  responsiveness: string[];
+  security: string[];
+  performance: string[];
+  testing: string[];
+  approved: boolean;
+  createdAt: string;
+}
+
 export interface UserStoryItem {
   id: string;
   requirementId: string;
@@ -276,6 +323,26 @@ export interface ScopeChangeProposal {
   newQuestions: string[];
   potentialRisks: string[];
   status: 'pending_confirmation' | 'applied' | 'rejected';
+}
+
+export interface ChangeImpactReport {
+  id: string;
+  updatedRequestText: string;
+  previousRequestSnapshot: string;
+  summary: string;
+  addedRequirements: string[];
+  removedRequirements: string[];
+  modifiedRequirements: string[];
+  changedDeliverables: string[];
+  changedDependencies: string[];
+  newRisks: string[];
+  affectedAcceptanceCriteria: string[];
+  readinessBefore: number;
+  readinessAfterEstimate: number;
+  scopeRiskBefore: number;
+  scopeRiskAfterEstimate: number;
+  status: 'pending_review' | 'applied' | 'discarded';
+  createdAt: string;
 }
 
 export interface AuditFinding {
@@ -345,7 +412,174 @@ export interface WhatIfScenarioResult {
   newQuestions: string[];
   scopeImplications: string[];
   potentialRisks: string[];
+  estimatedImpact?: {
+    scope: string;
+    workload: string;
+    timeline: string;
+    dependencies: string;
+    risk: string;
+    readinessScoreDelta: number;
+  };
   createdAt: string;
+}
+
+export type RiskRadarCategory =
+  | 'Budget Risk'
+  | 'Deadline Risk'
+  | 'Scope Risk'
+  | 'Technical Dependency Risk'
+  | 'Missing Information Risk'
+  | 'Approval Risk'
+  | 'Resource Availability Risk';
+
+export interface RiskRadarAxis {
+  category: RiskRadarCategory;
+  score: number; // 0-100 where 100 = highest risk
+  severity: PriorityLevel;
+  likelihood: 'High' | 'Medium' | 'Low';
+  evidence: string;
+  explanation: string;
+  mitigation: string;
+  status: 'Confirmed Risk' | 'Speculative Warning' | 'Mitigated';
+}
+
+export interface RiskRadarAssessment {
+  overallRiskScore: number;
+  overallLevel: 'Critical' | 'Elevated' | 'Moderate' | 'Low';
+  axes: RiskRadarAxis[];
+  evaluatedAt: string;
+}
+
+export interface BriefDnaProfile {
+  dimensions: Array<{
+    axis: 'Complexity' | 'Scope Breadth' | 'Clarity' | 'Risk Exposure' | 'Dependency Density' | 'Completeness';
+    score: number; // 0-100
+    detail: string;
+  }>;
+  signatureLabel: string;
+  fingerprintHash: string;
+}
+
+export interface AgentPerspectiveOutput {
+  agentRole:
+    | 'Requirement Analyst'
+    | 'Scope Analyst'
+    | 'Risk Analyst'
+    | 'Technical Analyst'
+    | 'Client Communication Agent'
+    | 'Quality Reviewer';
+  summary: string;
+  keyFindings: string[];
+  recommendations: string[];
+  confidence: number;
+}
+
+export interface MultiAgentReviewResult {
+  id: string;
+  runAt: string;
+  modelUsed: string;
+  providerUsed: string;
+  coordinatorSummary: string;
+  mergedPriorities: string[];
+  conflictsResolved: string[];
+  agentOutputs: AgentPerspectiveOutput[];
+}
+
+export interface CopilotMessage {
+  id: string;
+  project_id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  suggestedActions: string[];
+  created_at: string;
+}
+
+export interface ClientSimTurn {
+  id: string;
+  role: 'freelancer' | 'client';
+  message: string;
+  focusTopic: string;
+  createdAt: string;
+}
+
+export interface ClientSimReport {
+  generatedAt: string;
+  communicationClarityScore: number;
+  strengths: string[];
+  unansweredQuestions: string[];
+  missingDecisionsFlagged: string[];
+  recommendedNextQuestions: string[];
+  meetingPrepSummary: string;
+}
+
+export interface ClientSimSession {
+  id: string;
+  focusTopic: string;
+  turns: ClientSimTurn[];
+  report: ClientSimReport | null;
+  updatedAt: string;
+}
+
+export interface ProjectTimelinePhase {
+  id: string;
+  name: string;
+  suggestedDuration: string;
+  isUnconfirmedEstimate: boolean;
+  tasks: string[];
+  milestones: string[];
+  dependencies: string[];
+  approvalCheckpoint: string;
+}
+
+export interface ProjectTimelinePlan {
+  id: string;
+  disclaimer: string;
+  phases: ProjectTimelinePhase[];
+  updatedAt: string;
+}
+
+export interface ClientProposalDraft {
+  id: string;
+  understanding: string;
+  proposedScope: string;
+  deliverables: string[];
+  suggestedMilestones: string[];
+  clientResponsibilities: string[];
+  exclusions: string[];
+  assumptions: string[];
+  pendingDecisions: string[];
+  approvalRequirements: string;
+  updatedAt: string;
+}
+
+export interface DeveloperHandoffPackage {
+  id: string;
+  generatedAt: string;
+  overview: string;
+  confirmedRequirements: string[];
+  deliverables: string[];
+  scopeBoundaries: string[];
+  technicalConsiderations: string[];
+  dependencies: string[];
+  missingInformation: string[];
+  unresolvedDecisions: string[];
+  acceptanceCriteria: string[];
+  recommendedNextSteps: string[];
+  unconfirmedWarnings: string[];
+}
+
+export interface MeetingNotesExtraction {
+  id: string;
+  rawNotes: string;
+  createdAt: string;
+  newRequirements: string[];
+  clientDecisions: string[];
+  pendingQuestions: string[];
+  scopeChanges: string[];
+  actionItems: string[];
+  deadlines: string[];
+  dependencies: string[];
+  status: 'pending_review' | 'applied' | 'discarded';
 }
 
 export interface ProjectMetadata {
@@ -380,6 +614,8 @@ export interface FirewallLogEntry {
 export interface ProjectState {
   metadata: ProjectMetadata;
   requirements: RequirementItem[];
+  assumptions?: AssumptionItem[];
+  intentGaps?: ClientIntentGap[];
   ambiguities: AmbiguityItem[];
   missingDecisions: MissingDecisionItem[];
   contradictions: ContradictionItem[];
@@ -390,9 +626,11 @@ export interface ProjectState {
   clientResponseProposals: ClientResponseProposal[];
   deliverables: DeliverableItem[];
   acceptanceCriteria: AcceptanceCriterion[];
+  definitionOfDoneSpecs?: DefinitionOfDoneSpec[];
   userStories: UserStoryItem[];
   briefSections: BriefSection[];
   scopeChanges: ScopeChangeProposal[];
+  changeImpactReports?: ChangeImpactReport[];
   whatIfScenarios: WhatIfScenarioResult[];
   devilAdvocate: DevilAdvocateFinding[];
   expectationComparison: ExpectationComparison | null;
@@ -400,6 +638,17 @@ export interface ProjectState {
   customRules: CustomIndustryRule[];
   firewallLogs: FirewallLogEntry[];
   lastAuditReport: AuditReport | null;
+  multiAgentReview?: MultiAgentReviewResult | null;
+  timelinePlan?: ProjectTimelinePlan | null;
+  proposalDocument?: ClientProposalDraft | null;
+  handoffPackage?: DeveloperHandoffPackage | null;
+  meetingNotesHistory?: MeetingNotesExtraction[];
+  clientSimSession?: ClientSimSession | null;
+  analysisStatus?: AnalysisStatus;
+  lastAnalysisError?: string | null;
+  lastAnalysisProvider?: string | null;
+  lastAnalysisModel?: string | null;
+  lastAnalysisCachedAt?: string | null;
   lastAnalyzedAt: string | null;
   analysisVersion: number;
 }
@@ -411,6 +660,52 @@ export interface ReadinessBlocker {
   severity: 'Critical' | 'Important';
 }
 
+export type ReadinessScoreBand =
+  | 'Incomplete'
+  | 'Developing'
+  | 'Needs Clarification'
+  | 'Almost Ready'
+  | 'Ready to Start';
+
+export interface ReadinessScoreCategory {
+  key:
+    | 'objectiveClarity'
+    | 'requirementsCompleteness'
+    | 'deliverables'
+    | 'scopeDefinition'
+    | 'budgetClarity'
+    | 'timelineClarity'
+    | 'dependencies'
+    | 'contentAssets'
+    | 'approvalCriteria'
+    | 'unresolvedDecisions';
+  label: string;
+  score: number; // 0-10 per category -> total 0-100
+  maxScore: number;
+  status: 'Strong' | 'Partial' | 'Missing';
+  detail: string;
+}
+
+export interface ReadinessScoreResult {
+  score: number; // 0-100
+  band: ReadinessScoreBand;
+  summary: string;
+  categories: ReadinessScoreCategory[];
+  missingInformation: string[];
+  recommendations: string[];
+}
+
+export interface ReadinessScoreSnapshot {
+  id: string;
+  project_id: string;
+  version_number: number;
+  score: number;
+  band: ReadinessScoreBand;
+  summary: string;
+  breakdown: ReadinessScoreCategory[];
+  created_at: string;
+}
+
 export interface ReadinessAssessment {
   status: ReadinessStatus;
   checks: Array<{
@@ -419,6 +714,7 @@ export interface ReadinessAssessment {
     detail: string;
   }>;
   blockers: ReadinessBlocker[];
+  score?: ReadinessScoreResult;
 }
 
 export interface BriefVersionRecord {
@@ -472,6 +768,18 @@ export interface DashboardActivityEntry extends ProjectActivityEntry {
   project_title: string;
 }
 
+export interface AiStatusSummary {
+  primaryConfigured: boolean;
+  primaryModel: string;
+  fallbackGeminiConfigured: boolean;
+  fallbackGeminiModel: string;
+  externalFallbackConfigured: boolean;
+  externalFallbackModel: string | null;
+  recentUsageCount: number;
+  recentErrorCount: number;
+  lastError: { message: string; code: string; createdAt: string } | null;
+}
+
 export interface ProjectSummary {
   id: string;
   user_id: string;
@@ -488,6 +796,9 @@ export interface ProjectSummary {
   created_at: string;
   updated_at: string;
   readiness?: ReadinessAssessment;
+  riskRadar?: RiskRadarAssessment;
+  scopeRiskMeter?: number;
+  briefDna?: BriefDnaProfile;
   metrics?: {
     confirmedCount: number;
     unclearCount: number;
@@ -495,12 +806,20 @@ export interface ProjectSummary {
     unansweredCriticalQuestions: number;
     openRisksCount: number;
     contradictionsCount: number;
+    assumptionsCount: number;
+    pendingClientDecisions: number;
+    analysisStatus: AnalysisStatus;
   };
 }
 
 export interface FullProject extends ProjectSummary {
   state: ProjectState;
   readiness: ReadinessAssessment;
+  riskRadar: RiskRadarAssessment;
+  scopeRiskMeter: number;
+  briefDna: BriefDnaProfile;
+  readinessHistory: ReadinessScoreSnapshot[];
+  copilotMessages: CopilotMessage[];
   versions: BriefVersionRecord[];
   approvals: ApprovalRecord[];
   decisions: DecisionLedgerEntry[];

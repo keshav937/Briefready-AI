@@ -52,24 +52,79 @@ export const ReadinessAndApprovalTab: React.FC<ReadinessAndApprovalTabProps> = (
   const parsedA = verA ? (JSON.parse(verA.state_json) as ProjectState) : null;
   const parsedB = verB ? (JSON.parse(verB.state_json) as ProjectState) : null;
 
+  const scoreObj = readiness.score;
+  const numericScore = scoreObj?.score ?? 0;
+  const radius = 52;
+  const circumference = 2 * Math.PI * radius;
+  const strokeOffset = circumference - (numericScore / 100) * circumference;
+  const scoreStrokeColor =
+    numericScore >= 86
+      ? '#059669'
+      : numericScore >= 71
+        ? '#2563EB'
+        : numericScore >= 51
+          ? '#D97706'
+          : '#DC2626';
+
   return (
     <div className="space-y-6">
-      {/* 1. PROJECT READINESS GATE */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-4">
-          <div>
-            <p className="text-xs font-medium text-slate-500">Evidence-Based Project Readiness Gate</p>
-            <h2
-              className={`font-display text-2xl font-bold mt-1 ${
-                readiness.status === 'READY'
-                  ? 'text-emerald-700'
-                  : readiness.status === 'NEEDS CLARIFICATION'
-                    ? 'text-amber-700'
-                    : 'text-red-700'
-              }`}
-            >
-              {readiness.status}
-            </h2>
+      {/* 1. AI PROJECT READINESS SCORE (0-100) & GATE */}
+      <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-6">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 border-b border-slate-200 pb-6">
+          <div className="flex items-center gap-5">
+            {/* Animated SVG Circular Gauge */}
+            <div className="relative w-32 h-32 shrink-0 flex items-center justify-center">
+              <svg className="w-32 h-32 -rotate-90" viewBox="0 0 124 124">
+                <circle
+                  cx="62"
+                  cy="62"
+                  r={radius}
+                  fill="none"
+                  stroke="#E2E8F0"
+                  strokeWidth="10"
+                />
+                <circle
+                  cx="62"
+                  cy="62"
+                  r={radius}
+                  fill="none"
+                  stroke={scoreStrokeColor}
+                  strokeWidth="10"
+                  strokeLinecap="round"
+                  strokeDasharray={circumference}
+                  strokeDashoffset={strokeOffset}
+                  className="transition-all duration-700 ease-out"
+                />
+              </svg>
+              <div className="absolute inset-0 flex flex-col items-center justify-center">
+                <span className="font-display text-2xl font-bold font-mono tabular-nums text-slate-900">
+                  {numericScore}
+                </span>
+                <span className="text-[10px] font-medium text-slate-500">/ 100</span>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <p className="text-xs font-medium text-slate-500">AI Project Readiness Score &amp; Gate</p>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2
+                  className={`font-display text-2xl font-bold ${
+                    readiness.status === 'READY'
+                      ? 'text-emerald-700'
+                      : readiness.status === 'NEEDS CLARIFICATION'
+                        ? 'text-amber-700'
+                        : 'text-red-700'
+                  }`}
+                >
+                  {readiness.status}
+                </h2>
+                <span className="text-slate-300" aria-hidden="true">·</span>
+                <span className="text-sm font-semibold text-slate-800">
+                  Band: {scoreObj?.band ?? 'Incomplete'}
+                </span>
+              </div>
+              {scoreObj?.summary && <p className="text-xs text-slate-600 max-w-xl">{scoreObj.summary}</p>}
+            </div>
           </div>
 
           <button
@@ -84,12 +139,75 @@ export const ReadinessAndApprovalTab: React.FC<ReadinessAndApprovalTabProps> = (
                 setBusy(false);
               }
             }}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-xl hover:bg-slate-800 whitespace-nowrap"
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-xl hover:bg-slate-800 whitespace-nowrap shrink-0 self-start md:self-center"
           >
             <Lock className="w-3.5 h-3.5" />
             {project.frozen_at ? `Re-Freeze Scope Snapshot (v${project.current_version})` : 'Freeze Scope Snapshot'}
           </button>
         </div>
+
+        {/* 10-Category Breakdown */}
+        {scoreObj && (
+          <div className="space-y-3">
+            <h3 className="font-display text-sm font-semibold text-slate-900">
+              10-Category Readiness Breakdown
+            </h3>
+            <div className="grid sm:grid-cols-2 gap-3 text-xs">
+              {scoreObj.categories.map((cat) => {
+                const pct = Math.round((cat.score / cat.maxScore) * 100);
+                return (
+                  <div key={cat.key} className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900">{cat.label}</span>
+                      <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                        {cat.score}/{cat.maxScore} · {cat.status}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full transition-all ${
+                          cat.status === 'Strong'
+                            ? 'bg-emerald-600'
+                            : cat.status === 'Partial'
+                              ? 'bg-amber-500'
+                              : 'bg-red-500'
+                        }`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <p className="text-slate-600">{cat.detail}</p>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Missing Info & Recommendations */}
+        {scoreObj && (scoreObj.missingInformation.length > 0 || scoreObj.recommendations.length > 0) && (
+          <div className="grid md:grid-cols-2 gap-4 text-xs">
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
+              <p className="font-semibold text-slate-900">Missing Information Identified</p>
+              <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                {scoreObj.missingInformation.length > 0 ? (
+                  scoreObj.missingInformation.map((m, idx) => <li key={idx}>{m}</li>)
+                ) : (
+                  <li>All critical baseline fields present.</li>
+                )}
+              </ul>
+            </div>
+            <div className="p-4 bg-blue-50/50 border border-blue-200 rounded-xl space-y-1.5">
+              <p className="font-semibold text-blue-900">Actionable Steps to Reach Ready-to-Start</p>
+              <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                {scoreObj.recommendations.length > 0 ? (
+                  scoreObj.recommendations.map((rec, idx) => <li key={idx}>{rec}</li>)
+                ) : (
+                  <li>Project meets core readiness criteria.</li>
+                )}
+              </ul>
+            </div>
+          </div>
+        )}
 
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
           {readiness.checks.map((chk) => (
@@ -117,6 +235,20 @@ export const ReadinessAndApprovalTab: React.FC<ReadinessAndApprovalTabProps> = (
                 </li>
               ))}
             </ul>
+          </div>
+        )}
+
+        {/* Readiness History */}
+        {project.readinessHistory.length > 0 && (
+          <div className="pt-3 border-t border-slate-200 space-y-2 text-xs">
+            <p className="font-semibold text-slate-900">Readiness Score Progression ({project.readinessHistory.length} snapshots)</p>
+            <div className="flex flex-wrap gap-2">
+              {project.readinessHistory.slice(0, 8).map((snap) => (
+                <div key={snap.id} className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg font-mono">
+                  v{snap.version_number}: <strong>{snap.score}/100</strong> ({snap.band})
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>
@@ -392,29 +524,45 @@ export const ReadinessAndApprovalTab: React.FC<ReadinessAndApprovalTabProps> = (
                   ))}
                 </select>
               </div>
-              {parsedA && parsedB && (
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
-                  <p>
-                    Requirements: <span className="font-mono">{parsedB.requirements.length}</span> →{' '}
-                    <span className="font-mono font-semibold">{parsedA.requirements.length}</span>
-                  </p>
-                  <p>
-                    Confirmed:{' '}
-                    <span className="font-mono">
-                      {parsedB.requirements.filter((r) => r.classification === 'CONFIRMED').length}
-                    </span>{' '}
-                    →{' '}
-                    <span className="font-mono font-semibold text-emerald-700">
-                      {parsedA.requirements.filter((r) => r.classification === 'CONFIRMED').length}
-                    </span>
-                  </p>
-                  <p>
-                    Open Questions:{' '}
-                    <span className="font-mono">{parsedB.questions.filter((q) => !q.answered).length}</span> →{' '}
-                    <span className="font-mono font-semibold">{parsedA.questions.filter((q) => !q.answered).length}</span>
-                  </p>
-                </div>
-              )}
+              {parsedA && parsedB && (() => {
+                const titlesB = new Set(parsedB.requirements.map((r) => r.title));
+                const titlesA = new Set(parsedA.requirements.map((r) => r.title));
+                const addedTitles = parsedA.requirements.filter((r) => !titlesB.has(r.title)).map((r) => r.title);
+                const removedTitles = parsedB.requirements.filter((r) => !titlesA.has(r.title)).map((r) => r.title);
+                return (
+                  <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5">
+                    <p>
+                      Requirements: <span className="font-mono">{parsedB.requirements.length}</span> →{' '}
+                      <span className="font-mono font-semibold">{parsedA.requirements.length}</span>
+                    </p>
+                    <p>
+                      Confirmed:{' '}
+                      <span className="font-mono">
+                        {parsedB.requirements.filter((r) => r.classification === 'CONFIRMED').length}
+                      </span>{' '}
+                      →{' '}
+                      <span className="font-mono font-semibold text-emerald-700">
+                        {parsedA.requirements.filter((r) => r.classification === 'CONFIRMED').length}
+                      </span>
+                    </p>
+                    <p>
+                      Open Questions:{' '}
+                      <span className="font-mono">{parsedB.questions.filter((q) => !q.answered).length}</span> →{' '}
+                      <span className="font-mono font-semibold">{parsedA.questions.filter((q) => !q.answered).length}</span>
+                    </p>
+                    {addedTitles.length > 0 && (
+                      <p className="text-emerald-700">
+                        <strong>Added:</strong> {addedTitles.join(', ')}
+                      </p>
+                    )}
+                    {removedTitles.length > 0 && (
+                      <p className="text-red-700">
+                        <strong>Removed:</strong> {removedTitles.join(', ')}
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
         </div>

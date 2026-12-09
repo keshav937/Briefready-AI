@@ -1,13 +1,18 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Menu } from 'lucide-react';
-import { api, setInMemoryToken } from './api/client';
+import { api, setInMemoryToken, type DashboardIntelligenceSummary } from './api/client';
 import { AuthScreen } from './components/AuthScreen';
 import { DashboardView } from './components/DashboardView';
 import {
   GlobalClarificationsView,
+  GlobalCopilotView,
+  GlobalHandoffView,
   GlobalHistoryView,
+  GlobalIntelligenceView,
   GlobalQualityLabView,
+  GlobalRiskRadarView,
   GlobalScopeGuardView,
+  GlobalWhatIfView,
   SettingsView,
   TemplatesView,
 } from './components/GlobalModuleViews';
@@ -16,6 +21,7 @@ import { ProjectWorkspace, type WorkspaceTab } from './components/ProjectWorkspa
 import { RequestInputView } from './components/RequestInputView';
 import { Sidebar, type NavSection } from './components/Sidebar';
 import type {
+  AiStatusSummary,
   DashboardActivityEntry,
   FullProject,
   ProjectCategory,
@@ -28,11 +34,13 @@ export default function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [aiConfigured, setAiConfigured] = useState(true);
+  const [aiStatus, setAiStatus] = useState<AiStatusSummary | null>(null);
   const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [recentActivity, setRecentActivity] = useState<DashboardActivityEntry[]>([]);
+  const [intelligenceSummary, setIntelligenceSummary] = useState<DashboardIntelligenceSummary | null>(null);
   const [projectsLoading, setProjectsLoading] = useState(false);
   const [templates, setTemplates] = useState<ProjectTemplate[]>([]);
   const [activeProject, setActiveProject] = useState<FullProject | null>(null);
@@ -45,6 +53,7 @@ export default function App() {
       const [projRes, tplRes] = await Promise.all([api.listProjects(), api.listTemplates()]);
       setProjects(projRes.projects);
       setRecentActivity(projRes.recentActivity ?? []);
+      setIntelligenceSummary(projRes.intelligenceSummary ?? null);
       setTemplates(tplRes.templates);
     } finally {
       setProjectsLoading(false);
@@ -54,7 +63,10 @@ export default function App() {
   useEffect(() => {
     api
       .health()
-      .then((h) => setAiConfigured(h.aiConfigured))
+      .then((h) => {
+        setAiConfigured(h.aiConfigured);
+        if (h.aiStatus) setAiStatus(h.aiStatus);
+      })
       .catch(() => {});
 
     api
@@ -85,6 +97,7 @@ export default function App() {
     setActiveProject(null);
     setProjects([]);
     setRecentActivity([]);
+    setIntelligenceSummary(null);
   };
 
   const openProject = async (projectId: string, tab: WorkspaceTab = 'source') => {
@@ -146,8 +159,23 @@ export default function App() {
           <div className="bg-amber-50 border-b border-amber-200 px-6 py-2.5 text-xs text-amber-900 flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0 text-amber-700" />
             <span>
-              AI analysis requires <code className="font-mono font-semibold">GEMINI_API_KEY</code> to be configured in Settings &gt; Secrets. Saved projects, manual editing, and PDF/DOCX exports remain fully available.
+              AI analysis requires <code className="font-mono font-semibold">GEMINI_API_KEY</code> to be configured in Settings &gt; Secrets. Saved projects, deterministic Readiness Scoring, and PDF/DOCX exports remain fully available.
             </span>
+          </div>
+        )}
+
+        {aiConfigured && aiStatus?.lastError && (aiStatus.lastError.code === 'AI_QUOTA_EXHAUSTED' || aiStatus.lastError.code === 'AI_MODEL_OVERLOADED') && (
+          <div className="bg-slate-900 text-slate-100 border-b border-slate-800 px-6 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Notice ({aiStatus.lastError.code}): {aiStatus.lastError.message}
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveNav('settings')}
+              className="text-blue-300 hover:underline font-medium shrink-0"
+            >
+              Inspect AI Provider Status
+            </button>
           </div>
         )}
 
@@ -174,6 +202,9 @@ export default function App() {
                           current_version: updated.current_version,
                           updated_at: updated.updated_at,
                           readiness: updated.readiness,
+                          riskRadar: updated.riskRadar,
+                          scopeRiskMeter: updated.scopeRiskMeter,
+                          briefDna: updated.briefDna,
                         }
                       : p
                   )
@@ -185,6 +216,7 @@ export default function App() {
               user={user}
               projects={projects}
               recentActivity={recentActivity}
+              intelligenceSummary={intelligenceSummary}
               loading={projectsLoading}
               onCreateNew={() => {
                 setPrefillRequest(null);
@@ -235,6 +267,16 @@ export default function App() {
                 await refreshWorkspaceData();
               }}
             />
+          ) : activeNav === 'copilot' ? (
+            <GlobalCopilotView projects={projects} onOpenProjectTab={openProject} />
+          ) : activeNav === 'intelligence' ? (
+            <GlobalIntelligenceView projects={projects} onOpenProjectTab={openProject} />
+          ) : activeNav === 'risk-radar' ? (
+            <GlobalRiskRadarView projects={projects} onOpenProjectTab={openProject} />
+          ) : activeNav === 'what-if' ? (
+            <GlobalWhatIfView projects={projects} onOpenProjectTab={openProject} />
+          ) : activeNav === 'handoff' ? (
+            <GlobalHandoffView projects={projects} onOpenProjectTab={openProject} />
           ) : activeNav === 'clarifications' ? (
             <GlobalClarificationsView projects={projects} onOpenProjectTab={openProject} />
           ) : activeNav === 'scopeguard' ? (
@@ -269,3 +311,4 @@ export default function App() {
     </div>
   );
 }
+

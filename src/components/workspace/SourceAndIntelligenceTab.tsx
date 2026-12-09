@@ -1,16 +1,20 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
+  Bot,
   Check,
   CheckCircle2,
   GitMerge,
   HelpCircle,
   Link2,
   Network,
+  RefreshCw,
   Scissors,
   Sparkles,
   X,
 } from 'lucide-react';
+import { api, ApiError } from '../../api/client';
 import {
   CATEGORY_CHECKLISTS,
   type ClassificationStatus,
@@ -22,21 +26,32 @@ import {
 
 interface SourceAndIntelligenceTabProps {
   project: FullProject;
+  onProjectChange: (project: FullProject) => void;
   onUpdateState: (nextState: ProjectState, activityMsg?: string, saveVersionLabel?: string) => Promise<void>;
   onReanalyze: () => Promise<void>;
   reanalyzing: boolean;
 }
 
-type SubView = 'requirements' | 'ambiguities' | 'missing' | 'conflicts' | 'dependencies';
+type SubView =
+  | 'requirements'
+  | 'assumptions'
+  | 'ambiguities'
+  | 'missing'
+  | 'conflicts'
+  | 'dependencies'
+  | 'multi-agent';
 
 export const SourceAndIntelligenceTab: React.FC<SourceAndIntelligenceTabProps> = ({
   project,
+  onProjectChange,
   onUpdateState,
   onReanalyze,
   reanalyzing,
 }) => {
   const { state } = project;
   const [subView, setSubView] = useState<SubView>('requirements');
+  const [multiAgentLoading, setMultiAgentLoading] = useState(false);
+  const [multiAgentError, setMultiAgentError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'ALL' | ClassificationStatus>('ALL');
   const [activeQuote, setActiveQuote] = useState<string | null>(null);
   const [selectedReqId, setSelectedReqId] = useState<string | null>(null);
@@ -177,6 +192,11 @@ export const SourceAndIntelligenceTab: React.FC<SourceAndIntelligenceTabProps> =
 
   const categoryChecklist = CATEGORY_CHECKLISTS[state.metadata.category] ?? [];
 
+  const analysisStatus = state.analysisStatus ?? (state.lastAnalyzedAt ? 'completed' : 'idle');
+  const isUnanalyzedEmpty = analysisStatus !== 'completed' && state.requirements.length === 0;
+  const assumptionsList = state.assumptions ?? [];
+  const intentGapsList = state.intentGaps ?? [];
+
   return (
     <div className="grid lg:grid-cols-12 gap-6 items-start">
       {/* LEFT PANEL: Exact Original Request (Never Modified) */}
@@ -239,18 +259,75 @@ export const SourceAndIntelligenceTab: React.FC<SourceAndIntelligenceTabProps> =
 
       {/* RIGHT PANEL: Extracted Requirements & Intelligence Engines */}
       <div className="lg:col-span-7 space-y-5">
+        {/* Zero-Requirements & AI Analysis Failure Banner */}
+        {(analysisStatus !== 'completed' || state.lastAnalysisError) && (
+          <div
+            className={`rounded-xl p-4 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+              analysisStatus === 'failed' || analysisStatus === 'unavailable'
+                ? 'bg-red-50 border-red-200 text-red-800'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}
+          >
+            <div className="space-y-1">
+              <p className="font-semibold">
+                {analysisStatus === 'unavailable'
+                  ? 'AI Analysis Temporarily Unavailable'
+                  : analysisStatus === 'failed'
+                    ? 'AI Analysis Failed'
+                    : analysisStatus === 'pending'
+                      ? 'AI Analysis In Progress'
+                      : 'AI Analysis Pending'}
+              </p>
+              <p>
+                {state.lastAnalysisError
+                  ? `${state.lastAnalysisError}${state.lastAnalyzedAt ? ' Your previous verified project analysis has been preserved.' : ''}`
+                  : 'Original client request has been saved. Run AI Analysis to extract verified requirements, gaps, and scope risks.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={reanalyzing}
+              onClick={onReanalyze}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-900 text-white rounded-lg hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${reanalyzing ? 'animate-spin' : ''}`} />
+              {reanalyzing ? 'Analyzing...' : 'Retry AI Analysis'}
+            </button>
+          </div>
+        )}
+
         {/* Sub-navigation & Re-analyze */}
         <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl">
             {[
-              { id: 'requirements', label: `Requirements (${state.requirements.length})` },
-              { id: 'ambiguities', label: `Ambiguities (${state.ambiguities.length})` },
-              { id: 'missing', label: `Missing (${state.missingDecisions.length})` },
+              {
+                id: 'requirements',
+                label: isUnanalyzedEmpty ? 'Requirements (Pending)' : `Requirements (${state.requirements.length})`,
+              },
+              {
+                id: 'assumptions',
+                label: `Assumptions & Gaps (${assumptionsList.length + intentGapsList.length})`,
+              },
+              {
+                id: 'ambiguities',
+                label:
+                  analysisStatus !== 'completed' && state.ambiguities.length === 0
+                    ? 'Ambiguities (Pending)'
+                    : `Ambiguities (${state.ambiguities.length})`,
+              },
+              {
+                id: 'missing',
+                label:
+                  analysisStatus !== 'completed' && state.missingDecisions.length === 0
+                    ? 'Missing (Pending)'
+                    : `Missing (${state.missingDecisions.length})`,
+              },
               {
                 id: 'conflicts',
                 label: `Conflicts & Dupes (${state.contradictions.length + state.duplicates.length})`,
               },
-              { id: 'dependencies', label: `Dependencies & Review` },
+              { id: 'dependencies', label: 'Dependencies & Review' },
+              { id: 'multi-agent', label: 'Multi-Agent Review' },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -358,6 +435,12 @@ export const SourceAndIntelligenceTab: React.FC<SourceAndIntelligenceTabProps> =
                           <span>{req.domain}</span>
                           <span aria-hidden="true">·</span>
                           <span>Evidence: {req.evidenceStrength}</span>
+                          {typeof req.confidence === 'number' && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums">Confidence: {req.confidence}%</span>
+                            </>
+                          )}
                           <span aria-hidden="true">·</span>
                           <span>
                             Priority: {req.priority} {req.priorityProposedByAi ? '(AI-proposed)' : '(Confirmed)'}
@@ -540,6 +623,135 @@ export const SourceAndIntelligenceTab: React.FC<SourceAndIntelligenceTabProps> =
                 ))}
               </div>
             )}
+          </div>
+        )}
+
+        {/* SUBVIEW: ASSUMPTIONS & INTENT GAPS (Features 3 & 18) */}
+        {subView === 'assumptions' && (
+          <div className="space-y-5">
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-slate-900">
+                  AI Assumption Detector ({assumptionsList.length})
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Distinguishes explicitly confirmed facts from reasonable interpretations, unverified assumptions, and missing decisions. Unverified assumptions never turn into confirmed requirements automatically.
+                </p>
+              </div>
+              {assumptionsList.length === 0 ? (
+                <p className="text-xs text-slate-500">No unverified assumptions flagged yet.</p>
+              ) : (
+                <div className="space-y-3">
+                  {assumptionsList.map((a) => (
+                    <div key={a.id} className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-semibold text-slate-800">{a.id}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-amber-800">{a.category}</span>
+                        </div>
+                        <span className="font-mono capitalize text-slate-600">{a.status.replace('_', ' ')}</span>
+                      </div>
+                      <p className="text-sm font-semibold text-slate-900">{a.statement}</p>
+                      {a.originalText && (
+                        <p className="text-slate-500 italic">Original phrasing: &ldquo;{a.originalText}&rdquo;</p>
+                      )}
+                      <p className="text-slate-700">
+                        <strong>Why assumption:</strong> {a.whyAssumption}
+                      </p>
+                      <p className="text-slate-700">
+                        <strong>Potential impact:</strong> {a.potentialImpact}
+                      </p>
+                      <p className="text-blue-700">
+                        <strong>Question for client:</strong> {a.suggestedQuestion}
+                      </p>
+                      <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-200">
+                        {(
+                          [
+                            { status: 'confirmed', label: 'Confirm Fact' },
+                            { status: 'clarification_requested', label: 'Request Clarification' },
+                            { status: 'rejected', label: 'Reject Assumption' },
+                          ] as const
+                        ).map((btn) => (
+                          <button
+                            key={btn.status}
+                            type="button"
+                            onClick={async () => {
+                              const next = assumptionsList.map((item) =>
+                                item.id === a.id ? { ...item, status: btn.status } : item
+                              );
+                              await onUpdateState(
+                                { ...state, assumptions: next },
+                                `Assumption ${a.id} marked ${btn.status}`
+                              );
+                            }}
+                            className={`px-2.5 py-1 rounded-lg border font-medium ${
+                              a.status === btn.status
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            {btn.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-slate-900">
+                  Client Intent Gap Detector ({intentGapsList.length})
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Captures expectations the client implied without stating explicitly (SEO, CMS control, analytics, hosting, revisions).
+                </p>
+              </div>
+              {intentGapsList.length === 0 ? (
+                <p className="text-xs text-slate-500">No unspoken client intent gaps detected.</p>
+              ) : (
+                <div className="space-y-3">
+                  {intentGapsList.map((g) => (
+                    <div key={g.id} className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900">
+                          {g.id} · {g.topic}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const next = intentGapsList.map((item) =>
+                              item.id === g.id ? { ...item, addressed: !item.addressed } : item
+                            );
+                            await onUpdateState({ ...state, intentGaps: next });
+                          }}
+                          className={`px-2.5 py-1 rounded-lg border font-medium ${
+                            g.addressed
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-white text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          {g.addressed ? 'Addressed' : 'Mark Addressed'}
+                        </button>
+                      </div>
+                      <p className="text-slate-600">
+                        <strong>Implied from:</strong> &ldquo;{g.literalPhrase}&rdquo;
+                      </p>
+                      <p className="text-slate-800">
+                        <strong>Unspoken expectation:</strong> {g.impliedExpectation}
+                      </p>
+                      <p className="text-slate-600">{g.whyGapMatters}</p>
+                      <p className="text-blue-700">
+                        <strong>Ask client:</strong> {g.suggestedQuestion}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -957,6 +1169,124 @@ export const SourceAndIntelligenceTab: React.FC<SourceAndIntelligenceTabProps> =
                   ))}
                 </div>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* SUBVIEW: MULTI-AGENT PROJECT REVIEW & BRIEF DNA (Features 11 & 17) */}
+        {subView === 'multi-agent' && (
+          <div className="space-y-5">
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-base font-semibold text-slate-900 flex items-center gap-2">
+                    <Bot className="w-4 h-4 text-blue-600" />
+                    Multi-Agent Project Review (6 Specialist Agents + Coordinator)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Orchestrates Requirement, Scope, Risk, Technical, Client Communication, and Quality Reviewer agents and synthesizes their findings.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={multiAgentLoading}
+                  onClick={async () => {
+                    setMultiAgentLoading(true);
+                    setMultiAgentError(null);
+                    try {
+                      const res = await api.runMultiAgentReview(project.id);
+                      onProjectChange(res.project);
+                    } catch (err) {
+                      setMultiAgentError(err instanceof ApiError ? err.message : 'Multi-Agent review failed.');
+                    } finally {
+                      setMultiAgentLoading(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-xl hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {multiAgentLoading
+                    ? 'Running 6-Agent Review...'
+                    : state.multiAgentReview
+                      ? 'Re-run Multi-Agent Review'
+                      : 'Run Multi-Agent Review'}
+                </button>
+              </div>
+
+              {multiAgentError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+                  {multiAgentError}
+                </div>
+              )}
+
+              {state.multiAgentReview && (
+                <div className="space-y-4 text-xs">
+                  <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900">Coordinator Synthesis</span>
+                      <span className="font-mono text-slate-500">
+                        {state.multiAgentReview.modelUsed} · {new Date(state.multiAgentReview.runAt).toLocaleString()}
+                      </span>
+                    </div>
+                    <p className="text-slate-700 leading-relaxed">{state.multiAgentReview.coordinatorSummary}</p>
+                    {state.multiAgentReview.mergedPriorities.length > 0 && (
+                      <div>
+                        <p className="font-semibold text-slate-800 mt-2 mb-1">Merged Top Priorities:</p>
+                        <ul className="list-disc pl-4 space-y-0.5 text-slate-700">
+                          {state.multiAgentReview.mergedPriorities.map((p, i) => (
+                            <li key={i}>{p}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    {state.multiAgentReview.agentOutputs.map((ag) => (
+                      <div key={ag.agentRole} className="p-4 border border-slate-200 rounded-xl space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-900">{ag.agentRole}</span>
+                          <span className="font-mono text-slate-600 tabular-nums">{ag.confidence}% conf.</span>
+                        </div>
+                        <p className="text-slate-700">{ag.summary}</p>
+                        {ag.keyFindings.length > 0 && (
+                          <ul className="list-disc pl-4 space-y-0.5 text-slate-600">
+                            {ag.keyFindings.map((f, idx) => (
+                              <li key={idx}>{f}</li>
+                            ))}
+                          </ul>
+                        )}
+                        {ag.recommendations.length > 0 && (
+                          <p className="text-blue-700">
+                            <strong>Action:</strong> {ag.recommendations[0]}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Brief DNA Quick Summary */}
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-display text-sm font-semibold text-slate-900 flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-blue-600" />
+                  Brief DNA Signature: {project.briefDna.signatureLabel}
+                </span>
+                <span className="font-mono text-slate-500">{project.briefDna.fingerprintHash}</span>
+              </div>
+              <div className="grid sm:grid-cols-3 gap-2">
+                {project.briefDna.dimensions.map((d) => (
+                  <div key={d.axis} className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                    <div className="flex justify-between font-semibold text-slate-800">
+                      <span>{d.axis}</span>
+                      <span className="font-mono tabular-nums">{d.score}/100</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         )}

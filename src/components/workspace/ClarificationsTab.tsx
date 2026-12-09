@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Copy, Mail, Plus, Send, Sparkles, X } from 'lucide-react';
+import { Bot, Check, Copy, FileText, Mail, MessageSquare, Plus, RefreshCw, Send, Sparkles, User, X } from 'lucide-react';
 import { api, ApiError } from '../../api/client';
 import type { ClarificationQuestion, FullProject, ProjectState } from '../../types/briefready';
 
@@ -21,12 +21,21 @@ const GROUPS: ClarificationQuestion['group'][] = [
   'Dependencies',
 ];
 
+const SIM_TOPICS = [
+  'Missing Details & Unclear Scope',
+  'Budget & Timeline Expectations',
+  'Design & Content Ownership',
+  'Technical Integrations & Dependencies',
+  'Acceptance & Approval Criteria',
+];
+
 export const ClarificationsTab: React.FC<ClarificationsTabProps> = ({
   project,
   onProjectChange,
   onUpdateState,
 }) => {
   const { state } = project;
+  const [mode, setMode] = useState<'questions' | 'simulator' | 'meeting-notes'>('questions');
   const [priorityFilter, setPriorityFilter] = useState<'ALL' | 'Critical' | 'Important' | 'Optional'>('ALL');
   const [groupFilter, setGroupFilter] = useState<string>('ALL');
   const [showAnswered, setShowAnswered] = useState<'all' | 'unanswered' | 'answered'>('all');
@@ -43,6 +52,18 @@ export const ClarificationsTab: React.FC<ClarificationsTabProps> = ({
   const [msgTone, setMsgTone] = useState<'Professional' | 'Friendly' | 'Formal' | 'Concise'>('Professional');
   const [generatedMsg, setGeneratedMsg] = useState('');
   const [generatingMsg, setGeneratingMsg] = useState(false);
+
+  // Client Simulator state (Feature 7)
+  const [simTopic, setSimTopic] = useState(SIM_TOPICS[0]!);
+  const [simInput, setSimInput] = useState('');
+  const [simBusy, setSimBusy] = useState(false);
+  const [simReportBusy, setSimReportBusy] = useState(false);
+
+  // Meeting-to-Brief Converter state (Feature 20)
+  const [meetingNotesInput, setMeetingNotesInput] = useState('');
+  const [extractingNotes, setExtractingNotes] = useState(false);
+  const [applyingNotesId, setApplyingNotesId] = useState<string | null>(null);
+
   const [error, setError] = useState<string | null>(null);
 
   const filteredQuestions = useMemo(() => {
@@ -118,6 +139,44 @@ export const ClarificationsTab: React.FC<ClarificationsTabProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Mode Switcher */}
+      <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl">
+          <button
+            type="button"
+            onClick={() => setMode('questions')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-subtle whitespace-nowrap ${
+              mode === 'questions' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Mail className="w-3.5 h-3.5" />
+            Clarifications &amp; Client Emails ({state.questions.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('simulator')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-subtle whitespace-nowrap ${
+              mode === 'simulator' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            AI Client Conversation Simulator
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('meeting-notes')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-subtle whitespace-nowrap ${
+              mode === 'meeting-notes' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5" />
+            Meeting-to-Brief Converter ({(state.meetingNotesHistory ?? []).length})
+          </button>
+        </div>
+      </div>
+
+      {mode === 'questions' && (
+        <>
       {/* Progress Tracker + Bulk Copy */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -530,6 +589,342 @@ export const ClarificationsTab: React.FC<ClarificationsTabProps> = ({
           )}
         </div>
       </div>
+        </>
+      )}
+
+      {/* MODE 2: AI CLIENT CONVERSATION SIMULATOR (Feature 7) */}
+      {mode === 'simulator' && (
+        <div className="space-y-6">
+          {error && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-sm text-red-700">{error}</div>
+          )}
+
+          <div className="grid lg:grid-cols-12 gap-6 items-start">
+            <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl p-5 space-y-4 text-xs">
+              <div>
+                <h2 className="font-display text-sm font-semibold text-slate-900">
+                  Client Discovery Rehearsal
+                </h2>
+                <p className="text-slate-500 mt-1">
+                  Practice your client clarification call with an AI client persona grounded strictly in this project&apos;s request and open gaps.
+                </p>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Focus Topic</label>
+                <select
+                  value={simTopic}
+                  onChange={(e) => setSimTopic(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  {SIM_TOPICS.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  disabled={simReportBusy || !(state.clientSimSession?.turns.length)}
+                  onClick={async () => {
+                    setSimReportBusy(true);
+                    setError(null);
+                    try {
+                      const res = await api.generateClientSimReport(project.id);
+                      onProjectChange(res.project);
+                    } catch (err) {
+                      setError(err instanceof ApiError ? err.message : 'Failed to generate coaching report.');
+                    } finally {
+                      setSimReportBusy(false);
+                    }
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-slate-900 text-white font-medium rounded-xl hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {simReportBusy ? 'Evaluating Call...' : 'Generate Meeting Prep Report'}
+                </button>
+                <button
+                  type="button"
+                  disabled={simBusy}
+                  onClick={async () => {
+                    setSimBusy(true);
+                    setError(null);
+                    try {
+                      const res = await api.sendClientSimTurn(project.id, {
+                        focusTopic: simTopic,
+                        message: 'Hi, thanks for meeting today. Could we start by clarifying the core priorities and any open assumptions?',
+                        reset: true,
+                      });
+                      onProjectChange(res.project);
+                    } catch (err) {
+                      setError(err instanceof ApiError ? err.message : 'Failed to start simulation.');
+                    } finally {
+                      setSimBusy(false);
+                    }
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-white border border-slate-300 text-slate-700 font-medium rounded-xl hover:bg-slate-50"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Start / Reset Rehearsal
+                </button>
+              </div>
+            </div>
+
+            <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl flex flex-col min-h-[460px] max-h-[68vh]">
+              <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+                <h3 className="font-display text-sm font-semibold text-slate-900">
+                  Simulated Client Transcript ({state.clientSimSession?.turns.length ?? 0} turns)
+                </h3>
+                <span className="text-xs text-slate-500">{simTopic}</span>
+              </div>
+              <div className="flex-1 overflow-y-auto p-5 space-y-3">
+                {!(state.clientSimSession?.turns.length) ? (
+                  <p className="text-sm text-slate-500 text-center py-10">
+                    Send a clarification question below or click &ldquo;Start / Reset Rehearsal&rdquo; to begin roleplaying with the simulated client.
+                  </p>
+                ) : (
+                  state.clientSimSession.turns.map((turn) => (
+                    <div
+                      key={turn.id}
+                      className={`flex gap-2.5 ${turn.role === 'freelancer' ? 'justify-end' : 'justify-start'}`}
+                    >
+                      {turn.role === 'client' && (
+                        <div className="w-7 h-7 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
+                          <Bot className="w-4 h-4" />
+                        </div>
+                      )}
+                      <div
+                        className={`max-w-[82%] rounded-xl p-3.5 text-xs leading-relaxed ${
+                          turn.role === 'freelancer'
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-slate-50 border border-slate-200 text-slate-800'
+                        }`}
+                      >
+                        <p className="font-semibold mb-1">{turn.role === 'freelancer' ? 'You (Freelancer)' : 'Simulated Client'}</p>
+                        <p className="whitespace-pre-wrap">{turn.message}</p>
+                      </div>
+                      {turn.role === 'freelancer' && (
+                        <div className="w-7 h-7 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
+                          <User className="w-4 h-4" />
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!simInput.trim() || simBusy) return;
+                  setSimBusy(true);
+                  setError(null);
+                  try {
+                    const res = await api.sendClientSimTurn(project.id, {
+                      focusTopic: simTopic,
+                      message: simInput.trim(),
+                    });
+                    onProjectChange(res.project);
+                    setSimInput('');
+                  } catch (err) {
+                    setError(err instanceof ApiError ? err.message : 'Simulation reply failed.');
+                  } finally {
+                    setSimBusy(false);
+                  }
+                }}
+                className="p-4 border-t border-slate-200 flex gap-2"
+              >
+                <input
+                  type="text"
+                  value={simInput}
+                  onChange={(e) => setSimInput(e.target.value)}
+                  disabled={simBusy}
+                  placeholder="Ask your simulated client a clarification question..."
+                  className="flex-1 px-3 py-2 text-sm border border-slate-300 rounded-xl"
+                />
+                <button
+                  type="submit"
+                  disabled={simBusy || !simInput.trim()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-blue-600 text-white rounded-xl hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {simBusy ? 'Replying...' : 'Send'}
+                </button>
+              </form>
+            </div>
+          </div>
+
+          {state.clientSimSession?.report && (
+            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                <h3 className="font-display text-base font-semibold text-slate-900">
+                  Meeting Preparation &amp; Coaching Feedback Report
+                </h3>
+                <span className="font-mono font-bold text-sm text-blue-700 tabular-nums">
+                  Communication Clarity: {state.clientSimSession.report.communicationClarityScore}/100
+                </span>
+              </div>
+              <p className="text-sm text-slate-700">{state.clientSimSession.report.meetingPrepSummary}</p>
+              <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl">
+                  <p className="font-semibold text-emerald-900 mb-1">Strengths</p>
+                  <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                    {state.clientSimSession.report.strengths.map((x, i) => <li key={i}>{x}</li>)}
+                  </ul>
+                </div>
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl">
+                  <p className="font-semibold text-amber-900 mb-1">Unanswered Questions</p>
+                  <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                    {state.clientSimSession.report.unansweredQuestions.map((x, i) => <li key={i}>{x}</li>)}
+                  </ul>
+                </div>
+                <div className="p-3 bg-red-50 border border-red-200 rounded-xl">
+                  <p className="font-semibold text-red-900 mb-1">Missing Decisions Flagged</p>
+                  <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                    {state.clientSimSession.report.missingDecisionsFlagged.map((x, i) => <li key={i}>{x}</li>)}
+                  </ul>
+                </div>
+                <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl">
+                  <p className="font-semibold text-blue-900 mb-1">Recommended Next Questions</p>
+                  <ul className="list-disc pl-4 space-y-1 text-slate-700">
+                    {state.clientSimSession.report.recommendedNextQuestions.map((x, i) => <li key={i}>{x}</li>)}
+                  </ul>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* MODE 3: AI MEETING-TO-BRIEF CONVERTER (Feature 20) */}
+      {mode === 'meeting-notes' && (
+        <div className="space-y-6">
+          {error && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-sm text-red-700">{error}</div>
+          )}
+
+          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div>
+              <h2 className="font-display text-base font-semibold text-slate-900">
+                AI Meeting-to-Brief Converter
+              </h2>
+              <p className="text-xs text-slate-500 mt-1">
+                Paste call notes, meeting transcripts, or stakeholder follow-ups. Extracted updates are staged for human review before changing your official brief.
+              </p>
+            </div>
+            <textarea
+              rows={6}
+              value={meetingNotesInput}
+              onChange={(e) => setMeetingNotesInput(e.target.value)}
+              placeholder="Paste raw meeting notes or discovery transcript here..."
+              className="w-full p-3.5 text-sm border border-slate-300 rounded-xl"
+            />
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={extractingNotes || meetingNotesInput.trim().length < 5}
+                onClick={async () => {
+                  setExtractingNotes(true);
+                  setError(null);
+                  try {
+                    const res = await api.extractMeetingNotes(project.id, meetingNotesInput);
+                    onProjectChange(res.project);
+                    setMeetingNotesInput('');
+                  } catch (err) {
+                    setError(err instanceof ApiError ? err.message : 'Meeting notes extraction failed.');
+                  } finally {
+                    setExtractingNotes(false);
+                  }
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-blue-600 text-white rounded-xl hover:bg-blue-700 disabled:opacity-50"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {extractingNotes ? 'Extracting Updates...' : 'Extract Structured Updates'}
+              </button>
+            </div>
+          </div>
+
+          {(state.meetingNotesHistory ?? []).map((ext) => (
+            <div key={ext.id} className="bg-white border border-slate-200 rounded-xl p-6 space-y-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                <div>
+                  <span className="font-mono font-semibold text-slate-900">{ext.id}</span>
+                  <span className="text-slate-400"> · </span>
+                  <span className="text-slate-500">{new Date(ext.createdAt).toLocaleString()}</span>
+                </div>
+                <span
+                  className={`font-semibold capitalize ${
+                    ext.status === 'applied'
+                      ? 'text-emerald-700'
+                      : ext.status === 'discarded'
+                        ? 'text-slate-500'
+                        : 'text-amber-700'
+                  }`}
+                >
+                  {ext.status.replace('_', ' ')}
+                </span>
+              </div>
+
+              <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {[
+                  { label: 'New Requirements', items: ext.newRequirements },
+                  { label: 'Client Decisions', items: ext.clientDecisions },
+                  { label: 'Pending Questions', items: ext.pendingQuestions },
+                  { label: 'Scope Changes', items: ext.scopeChanges },
+                  { label: 'Action Items', items: ext.actionItems },
+                  { label: 'Deadlines & Dependencies', items: [...ext.deadlines, ...ext.dependencies] },
+                ].map((col) => (
+                  <div key={col.label} className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                    <p className="font-semibold text-slate-900 mb-1">{col.label}</p>
+                    <ul className="list-disc pl-4 space-y-0.5 text-slate-700">
+                      {col.items.length > 0 ? col.items.map((x, idx) => <li key={idx}>{x}</li>) : <li>None detected</li>}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+
+              {ext.status === 'pending_review' && (
+                <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    disabled={applyingNotesId === ext.id}
+                    onClick={async () => {
+                      setApplyingNotesId(ext.id);
+                      try {
+                        const res = await api.applyMeetingNotes(project.id, { extractionId: ext.id, action: 'apply' });
+                        onProjectChange(res.project);
+                      } finally {
+                        setApplyingNotesId(null);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 text-white rounded-lg font-medium hover:bg-slate-800"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    Approve &amp; Merge Into Brief
+                  </button>
+                  <button
+                    type="button"
+                    disabled={applyingNotesId === ext.id}
+                    onClick={async () => {
+                      setApplyingNotesId(ext.id);
+                      try {
+                        const res = await api.applyMeetingNotes(project.id, { extractionId: ext.id, action: 'discard' });
+                        onProjectChange(res.project);
+                      } finally {
+                        setApplyingNotesId(null);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-300 text-slate-700 rounded-lg font-medium hover:bg-slate-50"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    Discard Draft
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 };

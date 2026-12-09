@@ -11,12 +11,21 @@ interface ScopeGuardTabProps {
 
 type ScopeSubView = 'risks' | 'what-if' | 'scope-change' | 'expectations' | 'drift';
 
+const WHAT_IF_PRESETS = [
+  'Budget is reduced by 30%',
+  'Deadline moves 2 weeks earlier',
+  'Client adds an extra feature module mid-project',
+  'Client delays providing copy and brand assets by 2 weeks',
+  'Key third-party technical dependency becomes unavailable',
+  'Project scope doubles in size',
+];
+
 export const ScopeGuardTab: React.FC<ScopeGuardTabProps> = ({
   project,
   onProjectChange,
   onUpdateState,
 }) => {
-  const { state } = project;
+  const { state, scopeRiskMeter } = project;
   const [subView, setSubView] = useState<ScopeSubView>('risks');
   const [severityFilter, setSeverityFilter] = useState<'ALL' | PriorityLevel>('ALL');
   const [justificationDrafts, setJustificationDrafts] = useState<Record<string, string>>({});
@@ -64,6 +73,33 @@ export const ScopeGuardTab: React.FC<ScopeGuardTabProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Scope Risk Meter (Feature 4) */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-sm font-semibold text-slate-900">Scope Creep &amp; Risk Exposure Meter</h2>
+            <p className="text-xs text-slate-500">
+              Combines open ScopeGuard triggers, unresolved ambiguities, missing decisions, contradictions, and unconfirmed assumptions.
+            </p>
+          </div>
+          <span
+            className={`text-lg font-bold font-mono tabular-nums ${
+              scopeRiskMeter >= 70 ? 'text-red-700' : scopeRiskMeter >= 40 ? 'text-amber-700' : 'text-emerald-700'
+            }`}
+          >
+            {scopeRiskMeter}/100 ({scopeRiskMeter >= 70 ? 'Critical Risk' : scopeRiskMeter >= 40 ? 'Elevated Risk' : 'Controlled Risk'})
+          </span>
+        </div>
+        <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+          <div
+            className={`h-full transition-all ${
+              scopeRiskMeter >= 70 ? 'bg-red-600' : scopeRiskMeter >= 40 ? 'bg-amber-500' : 'bg-emerald-600'
+            }`}
+            style={{ width: `${scopeRiskMeter}%` }}
+          />
+        </div>
+      </div>
+
       {/* Sub-tabs */}
       <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center gap-1">
         <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl">
@@ -253,17 +289,46 @@ export const ScopeGuardTab: React.FC<ScopeGuardTabProps> = ({
         <div className="space-y-5">
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div>
-              <h3 className="font-display text-base font-semibold text-slate-900">What-If Scope Simulator</h3>
+              <h3 className="font-display text-base font-semibold text-slate-900">What-If Project Simulator</h3>
               <p className="text-xs text-slate-500 mt-1">
-                Simulate alternative interpretations (e.g., &ldquo;Three pages vs Five pages vs Ten pages with CMS&rdquo;). All simulated items are strictly hypothetical and never invent costs or timelines.
+                Simulate alternative interpretations or constraints. All outputs are explicitly labeled as hypothetical estimates and never alter confirmed scope automatically.
               </p>
             </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-slate-700">Interactive Quick Scenarios:</p>
+              <div className="flex flex-wrap gap-2">
+                {WHAT_IF_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    disabled={simLoading}
+                    onClick={async () => {
+                      setSimLoading(true);
+                      setError(null);
+                      try {
+                        const res = await api.runWhatIf(project.id, preset);
+                        onProjectChange(res.project);
+                      } catch (err) {
+                        setError(err instanceof ApiError ? err.message : 'Simulation failed.');
+                      } finally {
+                        setSimLoading(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-300 rounded-lg text-slate-700 hover:border-blue-400 hover:text-blue-700 disabled:opacity-50 transition-subtle"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="flex flex-col sm:flex-row gap-3">
               <input
                 type="text"
                 value={scenarioInput}
                 onChange={(e) => setScenarioInput(e.target.value)}
-                placeholder="Describe a hypothetical scope scenario (e.g., 10 pages with blog and booking form)..."
+                placeholder="Or enter a custom hypothetical scenario (e.g., 10 pages with blog and booking form)..."
                 className="flex-1 px-3.5 py-2 text-sm border border-slate-300 rounded-xl"
               />
               <button
@@ -294,11 +359,48 @@ export const ScopeGuardTab: React.FC<ScopeGuardTabProps> = ({
             <div key={sim.id} className="bg-white border border-violet-200 rounded-xl p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="font-display text-sm font-semibold text-slate-900">{sim.scenarioName}</h4>
-                <span className="text-xs font-mono font-semibold text-violet-700">HYPOTHETICAL SCENARIO</span>
+                <span className="text-xs font-mono font-semibold text-violet-700">HYPOTHETICAL ESTIMATE</span>
               </div>
               <p className="text-xs text-violet-800 bg-violet-50 border border-violet-200 rounded-lg px-3 py-2">
                 {sim.hypotheticalNote}
               </p>
+
+              {sim.estimatedImpact && (
+                <div className="grid sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
+                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                    <p className="font-semibold text-slate-700">Scope</p>
+                    <p className="text-slate-600 mt-0.5">{sim.estimatedImpact.scope}</p>
+                  </div>
+                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                    <p className="font-semibold text-slate-700">Workload</p>
+                    <p className="text-slate-600 mt-0.5">{sim.estimatedImpact.workload}</p>
+                  </div>
+                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                    <p className="font-semibold text-slate-700">Timeline</p>
+                    <p className="text-slate-600 mt-0.5">{sim.estimatedImpact.timeline}</p>
+                  </div>
+                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                    <p className="font-semibold text-slate-700">Dependencies</p>
+                    <p className="text-slate-600 mt-0.5">{sim.estimatedImpact.dependencies}</p>
+                  </div>
+                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                    <p className="font-semibold text-slate-700">Risk Impact</p>
+                    <p className="text-slate-600 mt-0.5">{sim.estimatedImpact.risk}</p>
+                  </div>
+                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-lg">
+                    <p className="font-semibold text-slate-700">Readiness Delta</p>
+                    <p
+                      className={`font-mono font-bold mt-0.5 tabular-nums ${
+                        sim.estimatedImpact.readinessScoreDelta >= 0 ? 'text-emerald-700' : 'text-red-700'
+                      }`}
+                    >
+                      {sim.estimatedImpact.readinessScoreDelta >= 0 ? '+' : ''}
+                      {sim.estimatedImpact.readinessScoreDelta} pts
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <div className="grid sm:grid-cols-2 gap-4 text-xs">
                 <div>
                   <p className="font-semibold text-slate-800 mb-1">Deliverable Differences</p>

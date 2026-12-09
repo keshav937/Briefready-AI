@@ -3,11 +3,17 @@ import {
   type ApprovalRecord,
   type AuditFinding,
   type AuditReport,
+  type BriefDnaProfile,
   type BriefSection,
   type ProjectCategory,
   type ProjectState,
   type ReadinessAssessment,
   type ReadinessBlocker,
+  type ReadinessScoreBand,
+  type ReadinessScoreCategory,
+  type ReadinessScoreResult,
+  type RiskRadarAssessment,
+  type RiskRadarAxis,
 } from '../src/types/briefready.ts';
 import { scanDeterministicAmbiguities } from './assumptionFirewall.ts';
 
@@ -39,6 +45,8 @@ export function createEmptyProjectState(
       writingStyle: 'Unspecified',
     },
     requirements: [],
+    assumptions: [],
+    intentGaps: [],
     ambiguities: [],
     missingDecisions: [],
     contradictions: [],
@@ -49,9 +57,11 @@ export function createEmptyProjectState(
     clientResponseProposals: [],
     deliverables: [],
     acceptanceCriteria: [],
+    definitionOfDoneSpecs: [],
     userStories: [],
     briefSections: [],
     scopeChanges: [],
+    changeImpactReports: [],
     whatIfScenarios: [],
     devilAdvocate: [],
     expectationComparison: null,
@@ -59,12 +69,69 @@ export function createEmptyProjectState(
     customRules: [],
     firewallLogs: [],
     lastAuditReport: null,
+    multiAgentReview: null,
+    timelinePlan: null,
+    proposalDocument: null,
+    handoffPackage: null,
+    meetingNotesHistory: [],
+    clientSimSession: null,
+    analysisStatus: 'idle',
+    lastAnalysisError: null,
+    lastAnalysisProvider: null,
+    lastAnalysisModel: null,
+    lastAnalysisCachedAt: null,
     lastAnalyzedAt: null,
     analysisVersion: 0,
   };
 
   state.briefSections = buildDefaultBriefSections(state);
   return state;
+}
+
+export function hydrateProjectState(raw: Partial<ProjectState>): ProjectState {
+  const base = createEmptyProjectState('', raw.metadata?.category ?? 'Other', raw.metadata?.title ?? 'Untitled Project Brief');
+  const merged: ProjectState = {
+    ...base,
+    ...raw,
+    metadata: {
+      ...base.metadata,
+      ...(raw.metadata ?? {}),
+    },
+    requirements: Array.isArray(raw.requirements) ? raw.requirements : [],
+    assumptions: Array.isArray(raw.assumptions) ? raw.assumptions : [],
+    intentGaps: Array.isArray(raw.intentGaps) ? raw.intentGaps : [],
+    ambiguities: Array.isArray(raw.ambiguities) ? raw.ambiguities : [],
+    missingDecisions: Array.isArray(raw.missingDecisions) ? raw.missingDecisions : [],
+    contradictions: Array.isArray(raw.contradictions) ? raw.contradictions : [],
+    duplicates: Array.isArray(raw.duplicates) ? raw.duplicates : [],
+    dependencies: Array.isArray(raw.dependencies) ? raw.dependencies : [],
+    scopeRisks: Array.isArray(raw.scopeRisks) ? raw.scopeRisks : [],
+    questions: Array.isArray(raw.questions) ? raw.questions : [],
+    clientResponseProposals: Array.isArray(raw.clientResponseProposals) ? raw.clientResponseProposals : [],
+    deliverables: Array.isArray(raw.deliverables) ? raw.deliverables : [],
+    acceptanceCriteria: Array.isArray(raw.acceptanceCriteria) ? raw.acceptanceCriteria : [],
+    definitionOfDoneSpecs: Array.isArray(raw.definitionOfDoneSpecs) ? raw.definitionOfDoneSpecs : [],
+    userStories: Array.isArray(raw.userStories) ? raw.userStories : [],
+    briefSections: Array.isArray(raw.briefSections) && raw.briefSections.length > 0 ? raw.briefSections : base.briefSections,
+    scopeChanges: Array.isArray(raw.scopeChanges) ? raw.scopeChanges : [],
+    changeImpactReports: Array.isArray(raw.changeImpactReports) ? raw.changeImpactReports : [],
+    whatIfScenarios: Array.isArray(raw.whatIfScenarios) ? raw.whatIfScenarios : [],
+    devilAdvocate: Array.isArray(raw.devilAdvocate) ? raw.devilAdvocate : [],
+    terminology: Array.isArray(raw.terminology) ? raw.terminology : [],
+    customRules: Array.isArray(raw.customRules) ? raw.customRules : [],
+    firewallLogs: Array.isArray(raw.firewallLogs) ? raw.firewallLogs : [],
+    meetingNotesHistory: Array.isArray(raw.meetingNotesHistory) ? raw.meetingNotesHistory : [],
+    analysisStatus:
+      raw.analysisStatus ??
+      (raw.lastAnalyzedAt ? 'completed' : 'idle'),
+    lastAnalysisError: raw.lastAnalysisError ?? null,
+    lastAnalysisProvider: raw.lastAnalysisProvider ?? null,
+    lastAnalysisModel: raw.lastAnalysisModel ?? null,
+    lastAnalysisCachedAt: raw.lastAnalysisCachedAt ?? null,
+    lastAnalyzedAt: raw.lastAnalyzedAt ?? null,
+    analysisVersion: raw.analysisVersion ?? 0,
+  };
+  return merged;
 }
 
 export function buildDefaultBriefSections(state: ProjectState): BriefSection[] {
@@ -447,7 +514,431 @@ export function evaluateProjectReadiness(
     status = 'NEEDS CLARIFICATION';
   }
 
-  return { status, checks, blockers };
+  const score = calculateProjectReadinessScore(state, approvals, currentVersion);
+
+  return { status, checks, blockers, score };
+}
+
+function bandFromScore(score: number): ReadinessScoreBand {
+  if (score <= 30) return 'Incomplete';
+  if (score <= 50) return 'Developing';
+  if (score <= 70) return 'Needs Clarification';
+  if (score <= 85) return 'Almost Ready';
+  return 'Ready to Start';
+}
+
+export function calculateProjectReadinessScore(
+  state: ProjectState,
+  approvals: ApprovalRecord[],
+  currentVersion: number
+): ReadinessScoreResult {
+  const confirmed = state.requirements.filter((r) => r.classification === 'CONFIRMED');
+  const unclear = state.requirements.filter((r) => r.classification === 'UNCLEAR');
+  const missing = state.requirements.filter((r) => r.classification === 'MISSING');
+  const totalReqs = state.requirements.length;
+
+  const isKnown = (val: string | undefined | null) =>
+    Boolean(val && val.trim() && !val.trim().toLowerCase().startsWith('to be confirmed') && !val.trim().toLowerCase().startsWith('pending ai'));
+
+  // 1. Objective clarity (0-10)
+  const objectiveScore = isKnown(state.metadata.objective)
+    ? (isKnown(state.metadata.targetAudience) ? 10 : 7)
+    : 1;
+
+  // 2. Requirements completeness (0-10)
+  const reqCompletenessScore =
+    totalReqs === 0
+      ? 0
+      : Math.min(
+          10,
+          Math.round((confirmed.length / Math.max(1, confirmed.length + unclear.length + missing.length)) * 10)
+        );
+
+  // 3. Deliverables clarity (0-10)
+  const verifiedDelivs = state.deliverables.filter((d) => d.verifiedByUser).length;
+  const deliverablesScore =
+    state.deliverables.length === 0
+      ? 0
+      : verifiedDelivs > 0
+        ? Math.min(10, 6 + Math.round((verifiedDelivs / state.deliverables.length) * 4))
+        : 6;
+
+  // 4. Scope clarity & boundaries (0-10)
+  const openCriticalRisks = state.scopeRisks.filter((r) => !r.resolved && r.severity === 'Critical').length;
+  const openHighRisks = state.scopeRisks.filter((r) => !r.resolved && r.severity === 'High').length;
+  const hasScopeBoundaries = state.metadata.exclusions.length > 0 || state.metadata.clientResponsibilities.length > 0;
+  let scopeDefScore = confirmed.length > 0 ? (hasScopeBoundaries ? 9 : 6) : 1;
+  scopeDefScore = Math.max(0, scopeDefScore - openCriticalRisks * 3 - openHighRisks);
+
+  // 5. Budget clarity (0-10)
+  const budgetScore = isKnown(state.metadata.budget) ? 10 : 0;
+
+  // 6. Timeline clarity (0-10)
+  const hasDeadline = isKnown(state.metadata.deadline);
+  const hasTimeline = isKnown(state.metadata.timeline);
+  const timelineScore = hasDeadline && hasTimeline ? 10 : hasDeadline || hasTimeline ? 7 : 0;
+
+  // 7. Dependencies resolved (0-10)
+  const unresolvedDeps = state.dependencies.filter((d) => !d.resolved).length;
+  const dependenciesScore =
+    state.dependencies.length === 0
+      ? confirmed.length > 0 ? 8 : 4
+      : Math.max(0, Math.round(((state.dependencies.length - unresolvedDeps) / state.dependencies.length) * 10));
+
+  // 8. Content & assets / responsibilities (0-10)
+  const hasContentClarified =
+    state.metadata.clientResponsibilities.length > 0 ||
+    state.metadata.freelancerResponsibilities.length > 0 ||
+    confirmed.some((r) => r.domain === 'Content' || r.domain === 'Design');
+  const contentAssetsScore = hasContentClarified ? 8 : confirmed.length > 0 ? 3 : 0;
+
+  // 9. Approval & acceptance criteria (0-10)
+  const approvedCriteria = state.acceptanceCriteria.filter((a) => a.approvedByClient).length;
+  const hasVersionApproval = approvals.some((a) => a.status === 'Approved' && a.version_number === currentVersion);
+  const approvalScore =
+    hasVersionApproval && approvedCriteria > 0
+      ? 10
+      : hasVersionApproval
+        ? 7
+        : approvedCriteria > 0
+          ? 5
+          : state.acceptanceCriteria.length > 0
+            ? 2
+            : 0;
+
+  // 10. Unresolved decisions & contradictions (0-10)
+  const openContradictions = state.contradictions.filter((c) => !c.resolved).length;
+  const openCriticalQs = state.questions.filter((q) => !q.answered && q.priority === 'Critical').length;
+  const openMissing = state.missingDecisions.filter((m) => !m.resolved).length;
+  let unresolvedScore = confirmed.length > 0 ? 10 : 2;
+  unresolvedScore = Math.max(0, unresolvedScore - openContradictions * 4 - openCriticalQs * 2 - Math.min(4, openMissing));
+
+  const statusTag = (val: number): ReadinessScoreCategory['status'] =>
+    val >= 8 ? 'Strong' : val >= 4 ? 'Partial' : 'Missing';
+
+  const categories: ReadinessScoreCategory[] = [
+    {
+      key: 'objectiveClarity',
+      label: 'Objective Clarity',
+      score: objectiveScore,
+      maxScore: 10,
+      status: statusTag(objectiveScore),
+      detail: isKnown(state.metadata.objective) ? 'Primary goal is defined.' : 'Project objective needs confirmation.',
+    },
+    {
+      key: 'requirementsCompleteness',
+      label: 'Requirements Completeness',
+      score: reqCompletenessScore,
+      maxScore: 10,
+      status: statusTag(reqCompletenessScore),
+      detail: `${confirmed.length} confirmed, ${unclear.length} unclear, ${missing.length} missing.`,
+    },
+    {
+      key: 'deliverables',
+      label: 'Deliverables Definition',
+      score: deliverablesScore,
+      maxScore: 10,
+      status: statusTag(deliverablesScore),
+      detail: `${state.deliverables.length} confirmed deliverable(s) (${verifiedDelivs} user-verified).`,
+    },
+    {
+      key: 'scopeDefinition',
+      label: 'Scope & Boundaries',
+      score: scopeDefScore,
+      maxScore: 10,
+      status: statusTag(scopeDefScore),
+      detail: hasScopeBoundaries ? 'Exclusions or responsibilities documented.' : 'Explicit exclusions still undefined.',
+    },
+    {
+      key: 'budgetClarity',
+      label: 'Budget Clarity',
+      score: budgetScore,
+      maxScore: 10,
+      status: statusTag(budgetScore),
+      detail: isKnown(state.metadata.budget) ? state.metadata.budget : 'Budget not confirmed.',
+    },
+    {
+      key: 'timelineClarity',
+      label: 'Timeline & Deadline',
+      score: timelineScore,
+      maxScore: 10,
+      status: statusTag(timelineScore),
+      detail: hasDeadline ? `Deadline: ${state.metadata.deadline}` : hasTimeline ? state.metadata.timeline : 'Deadline/timeline not confirmed.',
+    },
+    {
+      key: 'dependencies',
+      label: 'Dependencies Resolved',
+      score: dependenciesScore,
+      maxScore: 10,
+      status: statusTag(dependenciesScore),
+      detail: unresolvedDeps === 0 ? 'No blocking unresolved dependencies.' : `${unresolvedDeps} dependency blocker(s) open.`,
+    },
+    {
+      key: 'contentAssets',
+      label: 'Content & Asset Ownership',
+      score: contentAssetsScore,
+      maxScore: 10,
+      status: statusTag(contentAssetsScore),
+      detail: hasContentClarified ? 'Responsibility or content ownership noted.' : 'Content/asset provider not clarified.',
+    },
+    {
+      key: 'approvalCriteria',
+      label: 'Acceptance & Sign-off',
+      score: approvalScore,
+      maxScore: 10,
+      status: statusTag(approvalScore),
+      detail: hasVersionApproval ? `Approved at v${currentVersion}.` : `${approvedCriteria} approved acceptance criterion/criteria.`,
+    },
+    {
+      key: 'unresolvedDecisions',
+      label: 'Decisions & Contradictions',
+      score: unresolvedScore,
+      maxScore: 10,
+      status: statusTag(unresolvedScore),
+      detail: `${openContradictions} contradiction(s), ${openCriticalQs} critical question(s) open.`,
+    },
+  ];
+
+  const totalScore = Math.max(0, Math.min(100, categories.reduce((acc, c) => acc + c.score, 0)));
+  const band = bandFromScore(totalScore);
+
+  const missingInformation: string[] = [];
+  const recommendations: string[] = [];
+  if (!isKnown(state.metadata.budget)) {
+    missingInformation.push('Confirmed project budget range');
+    recommendations.push('Confirm target budget range and payment milestones before estimating final effort.');
+  }
+  if (!hasDeadline && !hasTimeline) {
+    missingInformation.push('Target delivery deadline or phase timeline');
+    recommendations.push('Establish a target launch date and client feedback turnaround window.');
+  }
+  if (openContradictions > 0) {
+    missingInformation.push(`${openContradictions} contradictory client statement(s)`);
+    recommendations.push('Resolve contradictory statements in writing with the client prior to kickoff.');
+  }
+  if (openCriticalQs > 0) {
+    missingInformation.push(`${openCriticalQs} critical clarification question(s)`);
+    recommendations.push('Send top priority clarification questions via the Clarification Center.');
+  }
+  if (approvedCriteria === 0) {
+    missingInformation.push('Client-approved measurable acceptance criteria');
+    recommendations.push('Generate Definition of Done criteria and obtain client approval.');
+  }
+  if (!hasVersionApproval) {
+    missingInformation.push(`Formal client/stakeholder approval for brief v${currentVersion}`);
+    recommendations.push('Record formal sign-off on Readiness & Approval once critical questions are answered.');
+  }
+  if (totalReqs === 0) {
+    missingInformation.push('Extracted project requirements (run AI Analysis)');
+    recommendations.push('Run AI Analysis on the original request to map requirements and risks.');
+  }
+
+  const summary =
+    totalReqs === 0
+      ? 'Brief has not been analyzed yet. Run AI Analysis to evaluate project readiness.'
+      : `Readiness Score ${totalScore}/100 (${band}). ${missingInformation.length === 0 ? 'All core clarity checks satisfied.' : `Primary blockers: ${missingInformation.slice(0, 3).join('; ')}.`}`;
+
+  return {
+    score: totalScore,
+    band,
+    summary,
+    categories,
+    missingInformation,
+    recommendations,
+  };
+}
+
+export function computeScopeRiskMeter(state: ProjectState): number {
+  if (state.requirements.length === 0 && state.scopeRisks.length === 0 && state.ambiguities.length === 0) {
+    return 0;
+  }
+  const openCritical = state.scopeRisks.filter((r) => !r.resolved && r.severity === 'Critical').length;
+  const openHigh = state.scopeRisks.filter((r) => !r.resolved && r.severity === 'High').length;
+  const openMed = state.scopeRisks.filter((r) => !r.resolved && r.severity === 'Medium').length;
+  const unclarifiedAmb = state.ambiguities.filter((a) => !a.clarified).length;
+  const openCtrs = state.contradictions.filter((c) => !c.resolved).length;
+  const noExclusionsPenalty = state.metadata.exclusions.length === 0 ? 12 : 0;
+
+  const raw =
+    openCritical * 22 +
+    openHigh * 14 +
+    openMed * 7 +
+    unclarifiedAmb * 6 +
+    openCtrs * 15 +
+    noExclusionsPenalty;
+  return Math.max(5, Math.min(100, raw));
+}
+
+export function evaluateRiskRadar(
+  state: ProjectState,
+  approvals: ApprovalRecord[],
+  currentVersion: number
+): RiskRadarAssessment {
+  const isKnown = (val: string | undefined | null) =>
+    Boolean(val && val.trim() && !val.trim().toLowerCase().startsWith('to be confirmed') && !val.trim().toLowerCase().startsWith('pending ai'));
+
+  const openRisks = state.scopeRisks.filter((r) => !r.resolved);
+  const openDeps = state.dependencies.filter((d) => !d.resolved);
+  const openMissing = state.missingDecisions.filter((m) => !m.resolved);
+  const unverifiedAssumptions = (state.assumptions ?? []).filter((a) => a.status === 'unverified');
+  const openCritQs = state.questions.filter((q) => !q.answered && q.priority === 'Critical');
+  const hasApproval = approvals.some((a) => a.status === 'Approved' && a.version_number === currentVersion);
+
+  const hasBudget = isKnown(state.metadata.budget);
+  const hasDeadline = isKnown(state.metadata.deadline) || isKnown(state.metadata.timeline);
+
+  const budgetScore = hasBudget ? 18 : 82;
+  const deadlineScore = hasDeadline ? 22 : 78;
+  const scopeScore = computeScopeRiskMeter(state);
+  const depScore = Math.min(100, openDeps.length * 25 + (state.metadata.integrations.length > 0 && openDeps.length === 0 ? 25 : 10));
+  const missingScore = Math.min(100, openMissing.length * 14 + unverifiedAssumptions.length * 10 + openCritQs.length * 12);
+  const approvalScore = hasApproval ? 12 : 72;
+  const resourceScore =
+    state.metadata.clientResponsibilities.length === 0 && state.metadata.freelancerResponsibilities.length === 0
+      ? 68
+      : openRisks.some((r) => r.category === 'Unclear Responsibilities')
+        ? 62
+        : 24;
+
+  const toLevel = (s: number): 'Critical' | 'High' | 'Medium' | 'Low' =>
+    s >= 75 ? 'Critical' : s >= 55 ? 'High' : s >= 30 ? 'Medium' : 'Low';
+  const toLikelihood = (s: number): 'High' | 'Medium' | 'Low' =>
+    s >= 65 ? 'High' : s >= 35 ? 'Medium' : 'Low';
+
+  const axes: RiskRadarAxis[] = [
+    {
+      category: 'Budget Risk',
+      score: budgetScore,
+      severity: toLevel(budgetScore),
+      likelihood: toLikelihood(budgetScore),
+      evidence: hasBudget ? `Confirmed budget: ${state.metadata.budget}` : 'Budget is currently "To be confirmed".',
+      explanation: hasBudget ? 'Budget bounds are explicitly stated.' : 'Missing budget threshold increases risk of scope-to-price mismatch.',
+      mitigation: 'Confirm budget range and milestone payment schedule prior to work.',
+      status: hasBudget ? 'Mitigated' : 'Confirmed Risk',
+    },
+    {
+      category: 'Deadline Risk',
+      score: deadlineScore,
+      severity: toLevel(deadlineScore),
+      likelihood: toLikelihood(deadlineScore),
+      evidence: hasDeadline ? `Deadline: ${state.metadata.deadline}` : 'No target date or milestone timeline stated.',
+      explanation: hasDeadline ? 'Timeline expectation exists.' : 'Undefined deadlines often lead to rushed delivery or unspoken urgency disputes.',
+      mitigation: 'Agree on calendar milestones and client feedback SLA.',
+      status: hasDeadline ? 'Mitigated' : 'Confirmed Risk',
+    },
+    {
+      category: 'Scope Risk',
+      score: scopeScore,
+      severity: toLevel(scopeScore),
+      likelihood: toLikelihood(scopeScore),
+      evidence: `${openRisks.length} open ScopeGuard risk(s), ${state.ambiguities.filter((a) => !a.clarified).length} unclarified phrase(s).`,
+      explanation: 'Open-ended wording, undefined exclusions, or contradictions create scope creep exposure.',
+      mitigation: 'Lock explicit exclusions, revision limits, and freeze approved scope baseline.',
+      status: scopeScore <= 25 ? 'Mitigated' : openRisks.length > 0 ? 'Confirmed Risk' : 'Speculative Warning',
+    },
+    {
+      category: 'Technical Dependency Risk',
+      score: depScore,
+      severity: toLevel(depScore),
+      likelihood: toLikelihood(depScore),
+      evidence: `${openDeps.length} unresolved dependency edge(s); ${state.metadata.integrations.length} integration(s) noted.`,
+      explanation: 'External APIs, hosting credentials, or sequential dependencies can block engineering progress.',
+      mitigation: 'Verify API credentials, sandbox access, and hosting ownership early.',
+      status: openDeps.length > 0 ? 'Confirmed Risk' : state.metadata.integrations.length > 0 ? 'Speculative Warning' : 'Mitigated',
+    },
+    {
+      category: 'Missing Information Risk',
+      score: missingScore,
+      severity: toLevel(missingScore),
+      likelihood: toLikelihood(missingScore),
+      evidence: `${openMissing.length} missing decision(s), ${unverifiedAssumptions.length} unverified assumption(s).`,
+      explanation: 'Unanswered decisions force developers to guess edge cases.',
+      mitigation: 'Send prioritized clarification questions and convert responses via Review First.',
+      status: openMissing.length > 0 || openCritQs.length > 0 ? 'Confirmed Risk' : 'Mitigated',
+    },
+    {
+      category: 'Approval Risk',
+      score: approvalScore,
+      severity: toLevel(approvalScore),
+      likelihood: toLikelihood(approvalScore),
+      evidence: hasApproval ? `Approved at v${currentVersion}` : 'No formal brief approval recorded for current version.',
+      explanation: 'Starting implementation without written client sign-off leaves deliverables disputable.',
+      mitigation: 'Obtain client approval on brief sections and Definition of Done criteria.',
+      status: hasApproval ? 'Mitigated' : 'Confirmed Risk',
+    },
+    {
+      category: 'Resource Availability Risk',
+      score: resourceScore,
+      severity: toLevel(resourceScore),
+      likelihood: toLikelihood(resourceScore),
+      evidence: state.metadata.clientResponsibilities.length > 0
+        ? `Client responsibilities documented (${state.metadata.clientResponsibilities.length}).`
+        : 'Client content/asset & review responsibilities are unassigned.',
+      explanation: 'Unassigned content, branding assets, or client stakeholder availability commonly stalls delivery.',
+      mitigation: 'Assign explicit client vs delivery responsibilities and review turnaround times.',
+      status: resourceScore >= 60 ? 'Speculative Warning' : 'Mitigated',
+    },
+  ];
+
+  const overallRiskScore = Math.round(axes.reduce((s, a) => s + a.score, 0) / axes.length);
+  const overallLevel: RiskRadarAssessment['overallLevel'] =
+    overallRiskScore >= 70 ? 'Critical' : overallRiskScore >= 50 ? 'Elevated' : overallRiskScore >= 30 ? 'Moderate' : 'Low';
+
+  return {
+    overallRiskScore,
+    overallLevel,
+    axes,
+    evaluatedAt: new Date().toISOString(),
+  };
+}
+
+export function computeBriefDna(
+  state: ProjectState,
+  readinessScore: number,
+  scopeRiskScore: number
+): BriefDnaProfile {
+  const totalReqs = state.requirements.length;
+  const confirmed = state.requirements.filter((r) => r.classification === 'CONFIRMED').length;
+  const unclear = state.requirements.filter((r) => r.classification === 'UNCLEAR').length;
+
+  const complexity = Math.min(
+    100,
+    Math.round(totalReqs * 8 + state.metadata.integrations.length * 14 + state.metadata.userRoles.length * 10 + (state.metadata.platformsAndDevices.length * 8))
+  );
+  const scopeBreadth = Math.min(
+    100,
+    Math.round(state.deliverables.length * 12 + state.metadata.pagesOrScreens.length * 8 + totalReqs * 5)
+  );
+  const clarity =
+    totalReqs === 0
+      ? 0
+      : Math.max(0, Math.min(100, Math.round((confirmed / Math.max(1, totalReqs)) * 100 - unclear * 4)));
+  const dependencyDensity = Math.min(
+    100,
+    Math.round(state.dependencies.length * 18 + state.metadata.integrations.length * 15)
+  );
+
+  const dimensions: BriefDnaProfile['dimensions'] = [
+    { axis: 'Complexity', score: complexity, detail: `${totalReqs} requirements, ${state.metadata.integrations.length} integrations` },
+    { axis: 'Scope Breadth', score: scopeBreadth, detail: `${state.deliverables.length} deliverables, ${state.metadata.pagesOrScreens.length} screens/pages` },
+    { axis: 'Clarity', score: clarity, detail: `${confirmed} confirmed of ${totalReqs} total items` },
+    { axis: 'Risk Exposure', score: scopeRiskScore, detail: `${state.scopeRisks.filter((r) => !r.resolved).length} open risks` },
+    { axis: 'Dependency Density', score: dependencyDensity, detail: `${state.dependencies.length} mapped dependency links` },
+    { axis: 'Completeness', score: readinessScore, detail: `Overall readiness score ${readinessScore}/100` },
+  ];
+
+  const signatureLabel =
+    readinessScore >= 80 && scopeRiskScore <= 30
+      ? 'High-Clarity Execution Spec'
+      : complexity >= 65 && clarity < 50
+        ? 'High-Complexity Discovery Needed'
+        : scopeRiskScore >= 60
+          ? 'Risk-Sensitive Scope'
+          : 'Structured Clarification Active';
+
+  const fingerprintHash = `${complexity.toString(16).padStart(2, '0')}-${scopeBreadth.toString(16).padStart(2, '0')}-${clarity.toString(16).padStart(2, '0')}-${scopeRiskScore.toString(16).padStart(2, '0')}-${dependencyDensity.toString(16).padStart(2, '0')}-${readinessScore.toString(16).padStart(2, '0')}`.toUpperCase();
+
+  return { dimensions, signatureLabel, fingerprintHash };
 }
 
 /**

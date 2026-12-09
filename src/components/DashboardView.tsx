@@ -1,11 +1,13 @@
 import React from 'react';
 import { ArrowRight, FilePlus2, FolderOpen, HelpCircle, ShieldAlert } from 'lucide-react';
+import type { DashboardIntelligenceSummary } from '../api/client';
 import type { DashboardActivityEntry, ProjectSummary, UserProfile } from '../types/briefready';
 
 interface DashboardViewProps {
   user: UserProfile;
   projects: ProjectSummary[];
   recentActivity: DashboardActivityEntry[];
+  intelligenceSummary?: DashboardIntelligenceSummary | null;
   loading: boolean;
   onCreateNew: () => void;
   onOpenProject: (id: string) => void;
@@ -16,26 +18,55 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   user,
   projects,
   recentActivity,
+  intelligenceSummary,
   loading,
   onCreateNew,
   onOpenProject,
   onViewAllProjects,
 }) => {
   const activeProjects = projects.filter((p) => !p.is_archived);
-  const draftCount = activeProjects.filter((p) => p.status === 'Draft').length;
-  const awaitingCount = activeProjects.filter((p) => p.status === 'Awaiting Clarification').length;
-  const approvedCount = activeProjects.filter((p) => p.status === 'Approved').length;
+  const averageReadinessScore =
+    intelligenceSummary?.averageReadinessScore ??
+    (activeProjects.length > 0
+      ? Math.round(
+          activeProjects.reduce((sum, p) => sum + (p.readiness?.score?.score ?? 0), 0) / activeProjects.length
+        )
+      : 0);
+
+  const readyToStartCount =
+    intelligenceSummary?.readyToStartCount ??
+    activeProjects.filter(
+      (p) => (p.readiness?.score?.score ?? 0) >= 86 || p.status === 'Ready to Start' || p.status === 'Approved'
+    ).length;
+
+  const needsClarificationCount =
+    intelligenceSummary?.needsClarificationCount ??
+    activeProjects.filter(
+      (p) =>
+        p.status === 'Awaiting Clarification' ||
+        p.status === 'Needs Clarification' ||
+        (p.metrics?.unansweredCriticalQuestions ?? 0) > 0
+    ).length;
+
+  const highRiskCount =
+    intelligenceSummary?.highRiskCount ??
+    activeProjects.filter((p) => (p.riskRadar?.overallRiskScore ?? 0) >= 60).length;
+
+  const pendingClientDecisions =
+    intelligenceSummary?.pendingClientDecisions ??
+    activeProjects.reduce((sum, p) => sum + (p.metrics?.pendingClientDecisions ?? 0), 0);
+
+  const statusDistribution = intelligenceSummary?.statusDistribution ?? {};
+  const statusEntries = Object.entries(statusDistribution).sort((a, b) => b[1] - a[1]);
+
   const needingAttention = activeProjects.filter(
     (p) =>
       p.readiness?.status === 'NOT READY' ||
       (p.metrics?.unansweredCriticalQuestions ?? 0) > 0 ||
-      (p.metrics?.contradictionsCount ?? 0) > 0
+      (p.metrics?.contradictionsCount ?? 0) > 0 ||
+      (p.riskRadar?.overallRiskScore ?? 0) >= 60
   );
-  const totalUnresolvedCritical = activeProjects.reduce(
-    (sum, p) => sum + (p.metrics?.unansweredCriticalQuestions ?? 0),
-    0
-  );
-  const recentProjects = activeProjects.slice(0, 5);
+  const recentProjects = activeProjects.slice(0, 6);
 
   return (
     <div className="max-w-6xl mx-auto space-y-8">
@@ -46,7 +77,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             Welcome back, {user.name.split(' ')[0]}
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Turn incoming client messages into verified, source-traceable project briefs.
+            Freelancer Project Intelligence — real readiness, scope risk, and clarification telemetry across your projects.
           </p>
         </div>
         <button
@@ -59,8 +90,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </button>
       </div>
 
-      {/* KPI Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+      {/* Freelancer Intelligence KPI Summary Strip (6 real database metrics) */}
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <p className="text-xs font-medium text-slate-500">Total Projects</p>
           <p className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-2">
@@ -68,30 +99,71 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Draft Briefs</p>
-          <p className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-2">
-            {draftCount}
+          <p className="text-xs font-medium text-slate-500">Avg Readiness Score</p>
+          <p className="text-2xl font-bold text-blue-600 font-mono tabular-nums mt-2">
+            {averageReadinessScore}
+            <span className="text-xs font-normal text-slate-400">/100</span>
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Awaiting Clarification</p>
-          <p className="text-2xl font-bold text-amber-600 font-mono tabular-nums mt-2">
-            {awaitingCount}
-          </p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Approved Briefs</p>
+          <p className="text-xs font-medium text-slate-500">Ready to Start</p>
           <p className="text-2xl font-bold text-emerald-600 font-mono tabular-nums mt-2">
-            {approvedCount}
+            {readyToStartCount}
           </p>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-5 col-span-2 lg:col-span-1">
-          <p className="text-xs font-medium text-slate-500">Unresolved Critical Questions</p>
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <p className="text-xs font-medium text-slate-500">Needs Clarification</p>
+          <p className="text-2xl font-bold text-amber-600 font-mono tabular-nums mt-2">
+            {needsClarificationCount}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <p className="text-xs font-medium text-slate-500">High-Risk Projects</p>
           <p className="text-2xl font-bold text-red-600 font-mono tabular-nums mt-2">
-            {totalUnresolvedCritical}
+            {highRiskCount}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <p className="text-xs font-medium text-slate-500">Pending Decisions</p>
+          <p className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-2">
+            {pendingClientDecisions}
           </p>
         </div>
       </div>
+
+      {/* Status Distribution Strip */}
+      {activeProjects.length > 0 && statusEntries.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-sm font-semibold text-slate-900">Project Status Distribution</h2>
+            <span className="text-xs text-slate-500 font-mono tabular-nums">
+              {activeProjects.length} active project(s)
+            </span>
+          </div>
+          <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden flex">
+            {statusEntries.map(([st, count], idx) => {
+              const pct = Math.max(4, Math.round((count / activeProjects.length) * 100));
+              const colors = ['bg-blue-600', 'bg-emerald-600', 'bg-amber-500', 'bg-slate-700', 'bg-red-600'];
+              return (
+                <div
+                  key={st}
+                  title={`${st}: ${count}`}
+                  className={`${colors[idx % colors.length]} h-full`}
+                  style={{ width: `${pct}%` }}
+                />
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-600">
+            {statusEntries.map(([st, count]) => (
+              <span key={st}>
+                <strong className="text-slate-900">{st}:</strong>{' '}
+                <span className="font-mono tabular-nums">{count}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {loading ? (
         <div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500">
@@ -112,21 +184,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <p className="text-xs font-mono font-semibold text-blue-600 mb-1">01. Paste Request</p>
               <p className="text-sm font-semibold text-slate-900">Capture exact client wording</p>
               <p className="text-xs text-slate-600 mt-1">
-                Paste emails, chat messages, or dictated notes—even when incomplete.
+                Paste emails, chat messages, or meeting notes—even when incomplete.
               </p>
             </div>
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-              <p className="text-xs font-mono font-semibold text-blue-600 mb-1">02. Review Clarity</p>
-              <p className="text-sm font-semibold text-slate-900">Separate facts from gaps</p>
+              <p className="text-xs font-mono font-semibold text-blue-600 mb-1">02. Intelligence Audit</p>
+              <p className="text-sm font-semibold text-slate-900">Score readiness &amp; expose gaps</p>
               <p className="text-xs text-slate-600 mt-1">
-                Inspect Confirmed, Unclear, and Missing items plus ScopeGuard risks.
+                Inspect Readiness Score (0–100), Assumptions, Risk Radar, and Multi-Agent Review.
               </p>
             </div>
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
-              <p className="text-xs font-mono font-semibold text-blue-600 mb-1">03. Approve & Export</p>
+              <p className="text-xs font-mono font-semibold text-blue-600 mb-1">03. Approve &amp; Handoff</p>
               <p className="text-sm font-semibold text-slate-900">Lock scope before building</p>
               <p className="text-xs text-slate-600 mt-1">
-                Record client clarifications, verify readiness, and export PDF or DOCX.
+                Rehearse client calls, generate editable proposals, and export developer handoffs.
               </p>
             </div>
           </div>
@@ -155,41 +227,54 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </button>
             </div>
             <div className="divide-y divide-slate-200">
-              {recentProjects.map((project) => (
-                <button
-                  key={project.id}
-                  type="button"
-                  onClick={() => onOpenProject(project.id)}
-                  className="w-full px-6 py-4 text-left hover:bg-slate-50 transition-subtle flex items-center justify-between gap-4"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-slate-900 truncate">{project.title}</p>
-                    <p className="text-xs text-slate-500 mt-1 truncate">
-                      {project.category}
-                      <span aria-hidden="true"> · </span>
-                      {project.status}
-                      <span aria-hidden="true"> · </span>
-                      <span className="font-mono tabular-nums">
-                        {project.metrics?.confirmedCount ?? 0} confirmed / {project.metrics?.missingCount ?? 0} missing
-                      </span>
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3 shrink-0">
-                    <span
-                      className={`text-xs font-medium ${
-                        project.readiness?.status === 'READY'
-                          ? 'text-emerald-700'
-                          : project.readiness?.status === 'NEEDS CLARIFICATION'
-                            ? 'text-amber-700'
-                            : 'text-red-700'
-                      }`}
-                    >
-                      {project.readiness?.status ?? 'NOT READY'}
-                    </span>
-                    <FolderOpen className="w-4 h-4 text-slate-400" />
-                  </div>
-                </button>
-              ))}
+              {recentProjects.map((project) => {
+                const aStatus = project.metrics?.analysisStatus ?? 'idle';
+                const reqSummary =
+                  aStatus !== 'completed' && (project.metrics?.confirmedCount ?? 0) === 0
+                    ? aStatus === 'unavailable' || aStatus === 'failed'
+                      ? 'Analysis failed — retry available'
+                      : 'Analysis pending'
+                    : `${project.metrics?.confirmedCount ?? 0} confirmed / ${project.metrics?.missingCount ?? 0} missing`;
+
+                return (
+                  <button
+                    key={project.id}
+                    type="button"
+                    onClick={() => onOpenProject(project.id)}
+                    className="w-full px-6 py-4 text-left hover:bg-slate-50 transition-subtle flex items-center justify-between gap-4"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 truncate">{project.title}</p>
+                      <p className="text-xs text-slate-500 mt-1 truncate">
+                        {project.category}
+                        <span aria-hidden="true"> · </span>
+                        {project.status}
+                        <span aria-hidden="true"> · </span>
+                        <span className="font-mono tabular-nums">{reqSummary}</span>
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <div className="text-right">
+                        <span
+                          className={`text-xs font-mono font-semibold tabular-nums block ${
+                            (project.readiness?.score?.score ?? 0) >= 86
+                              ? 'text-emerald-700'
+                              : (project.readiness?.score?.score ?? 0) >= 51
+                                ? 'text-amber-700'
+                                : 'text-red-700'
+                          }`}
+                        >
+                          {project.readiness?.score?.score ?? 0}/100
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          {project.readiness?.score?.band ?? 'Incomplete'}
+                        </span>
+                      </div>
+                      <FolderOpen className="w-4 h-4 text-slate-400" />
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -213,8 +298,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-sm font-semibold text-slate-900 truncate">{project.title}</p>
-                      <span className="text-xs font-mono text-red-700 shrink-0">
-                        v{project.current_version}
+                      <span className="text-xs font-mono text-red-700 shrink-0 tabular-nums">
+                        Risk {project.riskRadar?.overallRiskScore ?? 0}/100 · v{project.current_version}
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 mt-1.5">
@@ -270,3 +355,4 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     </div>
   );
 };
+

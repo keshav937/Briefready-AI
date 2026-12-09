@@ -90,9 +90,13 @@ export const ProjectsListView: React.FC<ProjectsListViewProps> = ({
           >
             <option value="ALL">All Statuses</option>
             <option value="Draft">Draft</option>
+            <option value="Analyzed">Analyzed</option>
             <option value="Awaiting Clarification">Awaiting Clarification</option>
+            <option value="Needs Clarification">Needs Clarification</option>
             <option value="In Review">In Review</option>
+            <option value="Awaiting Approval">Awaiting Approval</option>
             <option value="Approved">Approved</option>
+            <option value="Ready to Start">Ready to Start</option>
           </select>
 
           <select
@@ -179,20 +183,24 @@ export const ProjectsListView: React.FC<ProjectsListViewProps> = ({
                     <span className="font-mono tabular-nums">v{project.current_version}</span>
                     <span aria-hidden="true">·</span>
                     <span
-                      className={`font-medium ${
-                        project.readiness?.status === 'READY'
+                      className={`font-medium font-mono tabular-nums ${
+                        (project.readiness?.score?.score ?? 0) >= 86
                           ? 'text-emerald-700'
-                          : project.readiness?.status === 'NEEDS CLARIFICATION'
+                          : (project.readiness?.score?.score ?? 0) >= 51
                             ? 'text-amber-700'
                             : 'text-red-700'
                       }`}
                     >
-                      {project.readiness?.status ?? 'NOT READY'}
+                      Score {project.readiness?.score?.score ?? 0}/100 ({project.readiness?.status ?? 'NOT READY'})
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">
-                      {project.metrics?.confirmedCount ?? 0} confirmed, {project.metrics?.unclearCount ?? 0} unclear,{' '}
-                      {project.metrics?.missingCount ?? 0} missing
+                      {project.metrics?.analysisStatus !== 'completed' &&
+                      (project.metrics?.confirmedCount ?? 0) === 0
+                        ? project.metrics?.analysisStatus === 'failed' || project.metrics?.analysisStatus === 'unavailable'
+                          ? 'Analysis failed — retry in workspace'
+                          : 'Analysis pending'
+                        : `${project.metrics?.confirmedCount ?? 0} confirmed, ${project.metrics?.unclearCount ?? 0} unclear, ${project.metrics?.missingCount ?? 0} missing`}
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 mt-2 line-clamp-1">{project.original_request}</p>

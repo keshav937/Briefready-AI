@@ -8,10 +8,14 @@ import {
   type ProjectState,
   type ProjectStatus,
 } from '../types/briefready';
+import { ChangeImpactTab } from './workspace/ChangeImpactTab';
 import { ClarificationsTab } from './workspace/ClarificationsTab';
+import { CopilotTab } from './workspace/CopilotTab';
 import { EditableBriefTab } from './workspace/EditableBriefTab';
+import { ProjectDocumentsTab } from './workspace/ProjectDocumentsTab';
 import { QualityLabTab } from './workspace/QualityLabTab';
 import { ReadinessAndApprovalTab } from './workspace/ReadinessAndApprovalTab';
+import { RiskRadarTab } from './workspace/RiskRadarTab';
 import { ScopeGuardTab } from './workspace/ScopeGuardTab';
 import { SourceAndIntelligenceTab } from './workspace/SourceAndIntelligenceTab';
 
@@ -20,8 +24,12 @@ export type WorkspaceTab =
   | 'brief'
   | 'clarifications'
   | 'scopeguard'
+  | 'risk-radar'
+  | 'change-impact'
   | 'quality-lab'
-  | 'readiness';
+  | 'readiness'
+  | 'copilot'
+  | 'documents';
 
 interface ProjectWorkspaceProps {
   project: FullProject;
@@ -29,6 +37,18 @@ interface ProjectWorkspaceProps {
   onBack: () => void;
   onProjectChange: (project: FullProject) => void;
 }
+
+const ALL_STATUSES: ProjectStatus[] = [
+  'Draft',
+  'Analyzed',
+  'Awaiting Clarification',
+  'Needs Clarification',
+  'In Review',
+  'Awaiting Approval',
+  'Approved',
+  'Ready to Start',
+  'Archived',
+];
 
 export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
   project,
@@ -66,10 +86,17 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
     try {
       const res = await api.analyzeProject(project.id, {
         preferredCategory: project.category !== 'Other' ? project.category : undefined,
+        bypassCache: true,
       });
       onProjectChange(res.project);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'AI analysis failed.');
+      try {
+        const refreshed = await api.getProject(project.id);
+        onProjectChange(refreshed.project);
+      } catch {
+        // ignore refresh error
+      }
     } finally {
       setReanalyzing(false);
     }
@@ -86,9 +113,19 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       id: 'scopeguard',
       label: `ScopeGuard (${project.state.scopeRisks.filter((r) => !r.resolved).length})`,
     },
+    { id: 'risk-radar', label: `Risk Radar & DNA (${project.riskRadar.overallRiskScore})` },
+    { id: 'change-impact', label: 'Change Impact' },
     { id: 'quality-lab', label: 'Quality Lab' },
-    { id: 'readiness', label: 'Readiness & Approval' },
+    {
+      id: 'readiness',
+      label: `Readiness (${project.readiness.score?.score ?? 0}/100)`,
+    },
+    { id: 'copilot', label: 'Ask AI Copilot' },
+    { id: 'documents', label: 'Timeline · Proposal · Handoff' },
   ];
+
+  const numericScore = project.readiness.score?.score ?? 0;
+  const band = project.readiness.score?.band ?? 'Incomplete';
 
   return (
     <div className="max-w-7xl mx-auto space-y-5">
@@ -124,7 +161,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                 <span className="font-mono">v{project.current_version}</span>
                 <span aria-hidden="true">·</span>
                 <span
-                  className={`font-semibold ${
+                  className={`font-semibold font-mono tabular-nums ${
                     project.readiness.status === 'READY'
                       ? 'text-emerald-700'
                       : project.readiness.status === 'NEEDS CLARIFICATION'
@@ -132,8 +169,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
                         : 'text-red-700'
                   }`}
                 >
-                  Readiness: {project.readiness.status}
+                  Readiness: {numericScore}/100 ({band})
                 </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">Scope Risk: {project.scopeRiskMeter}/100</span>
                 <span aria-hidden="true">·</span>
                 <span>Updated {new Date(project.updated_at).toLocaleString()}</span>
               </div>
@@ -172,10 +211,11 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               }}
               className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-lg"
             >
-              <option value="Draft">Draft</option>
-              <option value="Awaiting Clarification">Awaiting Clarification</option>
-              <option value="In Review">In Review</option>
-              <option value="Approved">Approved</option>
+              {ALL_STATUSES.map((st) => (
+                <option key={st} value={st}>
+                  {st}
+                </option>
+              ))}
             </select>
 
             <button
@@ -226,7 +266,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`px-3.5 py-2 text-xs font-medium rounded-lg transition-subtle whitespace-nowrap ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-subtle whitespace-nowrap shrink-0 ${
                 activeTab === tab.id ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
@@ -244,6 +284,7 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       {activeTab === 'source' && (
         <SourceAndIntelligenceTab
           project={project}
+          onProjectChange={onProjectChange}
           onUpdateState={handleUpdateState}
           onReanalyze={handleReanalyze}
           reanalyzing={reanalyzing}
@@ -270,6 +311,10 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
           onUpdateState={handleUpdateState}
         />
       )}
+      {activeTab === 'risk-radar' && <RiskRadarTab project={project} />}
+      {activeTab === 'change-impact' && (
+        <ChangeImpactTab project={project} onProjectChange={onProjectChange} />
+      )}
       {activeTab === 'quality-lab' && (
         <QualityLabTab
           project={project}
@@ -280,6 +325,13 @@ export const ProjectWorkspace: React.FC<ProjectWorkspaceProps> = ({
       {activeTab === 'readiness' && (
         <ReadinessAndApprovalTab project={project} onProjectChange={onProjectChange} />
       )}
+      {activeTab === 'copilot' && (
+        <CopilotTab project={project} onProjectChange={onProjectChange} />
+      )}
+      {activeTab === 'documents' && (
+        <ProjectDocumentsTab project={project} onProjectChange={onProjectChange} />
+      )}
     </div>
   );
 };
+
